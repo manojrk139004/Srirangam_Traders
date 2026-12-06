@@ -1,0 +1,2325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bathroom Concept Tiles Calculator — Showroom Counter</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-light: #64748b;
+      --primary: #4f46e5;
+      --primary-dark: #3730a3;
+      --primary-soft: #eef2ff;
+      --success: #10b981;
+      --success-dark: #059669;
+      --danger: #e11d48;
+      --danger-soft: #fff1f2;
+
+      /* Tile Concept Swatch Colors */
+      --tile-dark-bg: #1e293b;
+      --tile-dark-border: #0f172a;
+      --tile-dark-text: #f8fafc;
+      --tile-dark-badge: #334155;
+
+      --tile-design-bg: #f59e0b;
+      --tile-design-border: #d97706;
+      --tile-design-text: #ffffff;
+      --tile-design-soft: #fef3c7;
+      --tile-design-ink: #92400e;
+
+      --tile-light-bg: #e0f2fe;
+      --tile-light-border: #7dd3fc;
+      --tile-light-text: #0369a1;
+      --tile-light-soft: #f0f9ff;
+
+      --tile-top-bg: #ede9fe;
+      --tile-top-border: #c4b5fd;
+      --tile-top-text: #5b21b6;
+      --tile-top-soft: #f5f3ff;
+
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding-bottom: 88px;
+    }
+
+    /* Header */
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .header-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: var(--primary);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      font-size: 1.1rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .brand p {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-reset {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border: 1px solid #fecdd3;
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+
+    .btn-reset:hover {
+      background: #ffe4e6;
+    }
+
+    /* Main Layout */
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 18px 16px;
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+
+    @media (min-width: 960px) {
+      .container {
+        grid-template-columns: 1.12fr 0.88fr;
+      }
+      body {
+        padding-bottom: 32px;
+      }
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 0.96rem;
+      font-weight: 800;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .step-badge {
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 0.72rem;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    /* Segmented Toggle */
+    .segmented {
+      display: inline-flex;
+      background: var(--bg);
+      padding: 3px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+
+    .segmented button {
+      border: none;
+      background: transparent;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .segmented button.active {
+      background: var(--surface);
+      color: var(--primary);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+
+    /* Form Controls */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+
+    @media (min-width: 520px) {
+      .grid-4 {
+        grid-template-columns: repeat(4, 1fr);
+      }
+    }
+
+    .field label {
+      display: block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-light);
+      margin-bottom: 5px;
+    }
+
+    .input-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .input-wrap input,
+    .input-wrap select {
+      width: 100%;
+      padding: 10px 34px 10px 12px;
+      border-radius: 10px;
+      border: 1.5px solid var(--border);
+      background: var(--surface-alt);
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--text);
+      outline: none;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .input-wrap input:focus,
+    .input-wrap select:focus {
+      border-color: var(--primary);
+      background: #fff;
+    }
+
+    .input-unit {
+      position: absolute;
+      right: 11px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--text-light);
+      pointer-events: none;
+    }
+
+    /* Hide number spinners */
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
+    }
+    input[type="number"] {
+      -moz-appearance: textfield;
+    }
+
+    .info-pill-bar {
+      margin-top: 12px;
+      padding: 10px 12px;
+      background: var(--primary-soft);
+      border: 1px solid #c7d2fe;
+      border-radius: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.8rem;
+      color: var(--primary-dark);
+      font-weight: 600;
+    }
+
+    /* Divider */
+    .divider {
+      height: 1px;
+      background: var(--border);
+      margin: 14px 0;
+    }
+
+    .sub-heading {
+      font-size: 0.78rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Concept Presets */
+    .preset-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    @media (min-width: 580px) {
+      .preset-grid {
+        grid-template-columns: repeat(3, 1fr);
+      }
+    }
+
+    .preset-card {
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1.5px solid var(--border);
+      background: var(--surface-alt);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .preset-card:hover {
+      border-color: #a5b4fc;
+      background: #fff;
+    }
+
+    .preset-card.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+
+    .preset-card .p-title {
+      font-size: 0.82rem;
+      font-weight: 800;
+      color: var(--text);
+      display: block;
+    }
+
+    .preset-card .p-desc {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+      display: block;
+    }
+
+    /* Interactive Wall Layer Builder + Elevation Preview */
+    .wall-builder-layout {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+
+    @media (min-width: 640px) {
+      .wall-builder-layout {
+        grid-template-columns: 1.25fr 0.75fr;
+        align-items: start;
+      }
+    }
+
+    .row-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .layer-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      border: 1.5px solid var(--border);
+      background: var(--surface-alt);
+    }
+
+    .row-label {
+      font-size: 0.78rem;
+      font-weight: 800;
+      color: var(--text);
+      min-width: 78px;
+    }
+
+    .row-label span {
+      display: block;
+      font-size: 0.67rem;
+      font-weight: 600;
+      color: var(--text-light);
+    }
+
+    .type-pills {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .type-pill {
+      border: 1.5px solid var(--border);
+      background: #fff;
+      color: var(--text-muted);
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 5px 9px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+
+    .type-pill:hover {
+      border-color: var(--border-strong);
+    }
+
+    .type-pill.active-dark {
+      background: var(--tile-dark-bg);
+      border-color: var(--tile-dark-border);
+      color: var(--tile-dark-text);
+    }
+
+    .type-pill.active-design {
+      background: var(--tile-design-bg);
+      border-color: var(--tile-design-border);
+      color: var(--tile-design-text);
+    }
+
+    .type-pill.active-light {
+      background: var(--tile-light-bg);
+      border-color: #0284c7;
+      color: var(--tile-light-text);
+    }
+
+    .type-pill.active-top {
+      background: var(--tile-top-bg);
+      border-color: #7c3aed;
+      color: var(--tile-top-text);
+    }
+
+    /* Live Wall Elevation Preview */
+    .preview-box {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+
+    .preview-title {
+      font-size: 0.72rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-light);
+      margin-bottom: 8px;
+      text-align: center;
+    }
+
+    .wall-canvas {
+      position: relative;
+      border: 2px solid #94a3b8;
+      border-radius: 6px;
+      overflow: hidden;
+      background: #cbd5e1;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .wall-visual-row {
+      height: 28px;
+      border-bottom: 1px dashed rgba(15, 23, 42, 0.22);
+      display: flex;
+      align-items: center;
+      padding: 0 8px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      background-image: repeating-linear-gradient(
+        90deg,
+        transparent,
+        transparent 34px,
+        rgba(255, 255, 255, 0.25) 34px,
+        rgba(255, 255, 255, 0.25) 35px
+      );
+    }
+
+    .wall-visual-row:last-child {
+      border-bottom: none;
+    }
+
+    .v-dark {
+      background-color: var(--tile-dark-bg);
+      color: #f8fafc;
+    }
+
+    .v-design {
+      background-color: var(--tile-design-bg);
+      color: #ffffff;
+    }
+
+    .v-light {
+      background-color: var(--tile-light-bg);
+      color: #0369a1;
+    }
+
+    .v-top {
+      background-color: var(--tile-top-bg);
+      color: #5b21b6;
+    }
+
+    .door-cutout {
+      position: absolute;
+      bottom: 0;
+      right: 12%;
+      background: #e2e8f0;
+      border: 2px solid #475569;
+      border-bottom: none;
+      border-radius: 4px 4px 0 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.65rem;
+      font-weight: 800;
+      color: #334155;
+      text-align: center;
+      padding: 2px;
+      box-shadow: -2px 0 6px rgba(0, 0, 0, 0.12);
+    }
+
+    .door-knob {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: #475569;
+      position: absolute;
+      left: 5px;
+      top: 52%;
+    }
+
+    /* Wastage & Packing Controls */
+    .wastage-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    .wastage-pills {
+      display: flex;
+      gap: 6px;
+    }
+
+    .w-pill {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border);
+      background: #fff;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    .w-pill.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    /* Floor Toggle Switch */
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+    }
+
+    .toggle-switch {
+      position: relative;
+      width: 44px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+
+    .toggle-switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      inset: 0;
+      background-color: #cbd5e1;
+      border-radius: 999px;
+      transition: 0.2s;
+      cursor: pointer;
+    }
+
+    .slider:before {
+      content: "";
+      position: absolute;
+      height: 18px;
+      width: 18px;
+      left: 3px;
+      bottom: 3px;
+      background-color: white;
+      border-radius: 50%;
+      transition: 0.2s;
+    }
+
+    .toggle-switch input:checked + .slider {
+      background-color: var(--primary);
+    }
+
+    .toggle-switch input:checked + .slider:before {
+      transform: translateX(20px);
+    }
+
+    /* Right Column: Results & Quote */
+    .sticky-results {
+      position: sticky;
+      top: 76px;
+    }
+
+    .hero-summary {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      color: #fff;
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      box-shadow: var(--shadow-md);
+    }
+
+    .hero-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .hero-label {
+      font-size: 0.72rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #93c5fd;
+    }
+
+    .hero-boxes {
+      font-size: 2.4rem;
+      font-weight: 900;
+      line-height: 1.05;
+      margin-top: 4px;
+    }
+
+    .hero-boxes span {
+      font-size: 1rem;
+      font-weight: 700;
+      color: #cbd5e1;
+    }
+
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 14px;
+    }
+
+    .stat-chip {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+
+    .stat-chip .s-lbl {
+      font-size: 0.66rem;
+      color: #94a3b8;
+      text-transform: uppercase;
+      font-weight: 700;
+      display: block;
+    }
+
+    .stat-chip .s-val {
+      font-size: 0.92rem;
+      font-weight: 800;
+      color: #fff;
+      margin-top: 2px;
+      display: block;
+    }
+
+    /* Breakdown Cards per Tile Category */
+    .category-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .cat-card {
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 13px 14px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .cat-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .cat-identity {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .swatch-dot {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      flex-shrink: 0;
+      border: 1.5px solid rgba(0, 0, 0, 0.15);
+    }
+
+    .cat-name {
+      font-size: 0.9rem;
+      font-weight: 800;
+      color: var(--text);
+    }
+
+    .cat-rows-tag {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .cat-box-badge {
+      text-align: right;
+    }
+
+    .cat-box-num {
+      font-size: 1.35rem;
+      font-weight: 900;
+      color: var(--primary);
+      line-height: 1.1;
+    }
+
+    .cat-box-lbl {
+      font-size: 0.68rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      color: var(--text-light);
+    }
+
+    .cat-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-size: 0.75rem;
+    }
+
+    .cat-metrics div span {
+      display: block;
+      color: var(--text-light);
+      font-size: 0.66rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .cat-metrics div strong {
+      color: var(--text);
+      font-weight: 800;
+    }
+
+    .cat-rate-row {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--surface-alt);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.78rem;
+    }
+
+    .rate-input-mini {
+      width: 105px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border);
+      background: var(--surface-alt);
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--text);
+      text-align: right;
+    }
+
+    .rate-input-mini:focus {
+      outline: none;
+      border-color: var(--primary);
+      background: #fff;
+    }
+
+    /* Grand Estimate & Copy Button */
+    .quote-footer {
+      margin-top: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+    }
+
+    .grand-price-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 12px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .btn-whatsapp {
+      width: 100%;
+      padding: 14px 16px;
+      border-radius: 12px;
+      border: none;
+      background: var(--success);
+      color: #052e16;
+      font-size: 0.95rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      box-shadow: 0 2px 8px rgba(16, 185, 129, 0.28);
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn-whatsapp:hover {
+      background: #34d399;
+    }
+
+    .btn-whatsapp:active {
+      transform: scale(0.99);
+    }
+
+    /* Math Explanation Box */
+    .math-note {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-top: 12px;
+      line-height: 1.5;
+    }
+
+    /* Mobile Sticky Bar */
+    .mobile-sticky-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      z-index: 40;
+      border-top: 1px solid #334155;
+      box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.2);
+    }
+
+    @media (min-width: 960px) {
+      .mobile-sticky-bar {
+        display: none;
+      }
+    }
+
+    .btn-mobile-copy {
+      background: var(--success);
+      color: #052e16;
+      border: none;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 0.82rem;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-16px);
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 12px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.25);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.25s ease;
+      z-index: 60;
+      border: 1px solid #334155;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 55;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-box {
+      background: #fff;
+      border-radius: 16px;
+      padding: 20px;
+      max-width: 360px;
+      width: 100%;
+      box-shadow: 0 20px 35px rgba(0, 0, 0, 0.2);
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 16px;
+    }
+
+    .btn-secondary {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-weight: 700;
+      font-size: 0.82rem;
+      cursor: pointer;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Toast Banner -->
+  <div id="toast" class="toast">Quote copied to clipboard!</div>
+
+  <!-- Reset Confirmation Modal -->
+  <div id="resetModal" class="modal-backdrop">
+    <div class="modal-box">
+      <h3 style="font-size:1.05rem;font-weight:800;">Reset Calculator?</h3>
+      <p style="font-size:0.84rem;color:var(--text-muted);margin-top:6px;">
+        This will restore default bathroom dimensions (7×5 ft, 7 rows, 2.5×7 ft door) and clear all box rates.
+      </p>
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary" id="cancelResetBtn">Cancel</button>
+        <button type="button" class="btn-reset" id="confirmResetBtn">Reset Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sticky Header -->
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <line x1="3" y1="9" x2="21" y2="9" />
+            <line x1="3" y1="15" x2="21" y2="15" />
+            <line x1="12" y1="3" x2="12" y2="9" />
+            <line x1="8" y1="9" x2="8" y2="15" />
+            <line x1="16" y1="9" x2="16" y2="15" />
+            <line x1="12" y1="15" x2="12" y2="21" />
+          </svg>
+        </div>
+        <div>
+          <h1>Bathroom Concept Tiles Calculator</h1>
+          <p>1×1.5 ft (12×18″ / 300×450mm) &bull; Dark, Design, Light &amp; Top Layers</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" class="btn-reset" id="openResetBtn">
+          <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+          Reset
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="container">
+
+    <!-- LEFT COLUMN: INPUTS & LAYER DESIGNER -->
+    <div class="stack">
+
+      <!-- STEP 1: BATHROOM WALLS & DEDUCTIONS -->
+      <section class="card">
+        <div class="card-header">
+          <div class="card-title">
+            <span class="step-badge">Step 1</span>
+            <span>Bathroom Size, Height &amp; Door Deduction</span>
+          </div>
+          <div class="segmented" role="tablist">
+            <button type="button" id="modeRectBtn" class="active">L × B Box</button>
+            <button type="button" id="modeWallsBtn">4 Walls</button>
+          </div>
+        </div>
+
+        <!-- Option A: Rectangular Bathroom L x B -->
+        <div id="rectInputs" class="grid-3">
+          <div class="field">
+            <label for="bathLength">Length (ft)</label>
+            <div class="input-wrap">
+              <input type="number" id="bathLength" inputmode="decimal" min="0" step="0.1" value="7" />
+              <span class="input-unit">ft</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="bathBreadth">Breadth / Width (ft)</label>
+            <div class="input-wrap">
+              <input type="number" id="bathBreadth" inputmode="decimal" min="0" step="0.1" value="5" />
+              <span class="input-unit">ft</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="totalRowsSelect">Wall Height (Rows)</label>
+            <div class="input-wrap">
+              <select id="totalRowsSelect">
+                <option value="5">5 ft (5 Lines)</option>
+                <option value="6">6 ft (6 Lines)</option>
+                <option value="7" selected>7 ft (7 Lines)</option>
+                <option value="8">8 ft (8 Lines)</option>
+                <option value="9">9 ft (9 Lines)</option>
+                <option value="10">10 ft (10 Lines)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Option B: 4 Separate Walls -->
+        <div id="wallsInputs" class="hidden">
+          <div class="grid-4" style="margin-bottom:10px;">
+            <div class="field">
+              <label for="wall1">Wall 1 (ft)</label>
+              <div class="input-wrap">
+                <input type="number" id="wall1" inputmode="decimal" min="0" step="0.1" value="7" />
+                <span class="input-unit">ft</span>
+              </div>
+            </div>
+            <div class="field">
+              <label for="wall2">Wall 2 (ft)</label>
+              <div class="input-wrap">
+                <input type="number" id="wall2" inputmode="decimal" min="0" step="0.1" value="5" />
+                <span class="input-unit">ft</span>
+              </div>
+            </div>
+            <div class="field">
+              <label for="wall3">Wall 3 (ft)</label>
+              <div class="input-wrap">
+                <input type="number" id="wall3" inputmode="decimal" min="0" step="0.1" value="7" />
+                <span class="input-unit">ft</span>
+              </div>
+            </div>
+            <div class="field">
+              <label for="wall4">Wall 4 (ft)</label>
+              <div class="input-wrap">
+                <input type="number" id="wall4" inputmode="decimal" min="0" step="0.1" value="5" />
+                <span class="input-unit">ft</span>
+              </div>
+            </div>
+          </div>
+          <div class="field" style="max-width:200px;">
+            <label for="totalRowsSelectWalls">Wall Height (Rows)</label>
+            <div class="input-wrap">
+              <select id="totalRowsSelectWalls">
+                <option value="5">5 ft (5 Lines)</option>
+                <option value="6">6 ft (6 Lines)</option>
+                <option value="7" selected>7 ft (7 Lines)</option>
+                <option value="8">8 ft (8 Lines)</option>
+                <option value="9">9 ft (9 Lines)</option>
+                <option value="10">10 ft (10 Lines)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="info-pill-bar">
+          <span>Running Perimeter: <strong id="perimeterDisplay">24 ft</strong> (16 tiles/row full)</span>
+          <span>Gross Wall Area: <strong id="grossWallDisplay">168 sq.ft</strong></span>
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- Door & Optional Window Deduction -->
+        <div class="sub-heading">
+          <span>Door &amp; Window Deduction</span>
+          <span id="doorRowImpactText" style="color:var(--primary);font-weight:700;">Cuts 2.5 ft from all 7 rows</span>
+        </div>
+
+        <div class="grid-4">
+          <div class="field">
+            <label for="doorWidth">Door Width</label>
+            <div class="input-wrap">
+              <input type="number" id="doorWidth" inputmode="decimal" min="0" step="0.1" value="2.5" />
+              <span class="input-unit">ft</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="doorHeight">Door Height</label>
+            <div class="input-wrap">
+              <input type="number" id="doorHeight" inputmode="decimal" min="0" step="0.1" value="7" />
+              <span class="input-unit">ft</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="winWidth">Window Width</label>
+            <div class="input-wrap">
+              <input type="number" id="winWidth" inputmode="decimal" min="0" step="0.1" value="0" />
+              <span class="input-unit">ft</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="winHeight">Window Height</label>
+            <div class="input-wrap">
+              <input type="number" id="winHeight" inputmode="decimal" min="0" step="0.1" value="0" />
+              <span class="input-unit">ft</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="math-note" id="deductionMathNote">
+          <strong>Row-by-Row Door Math:</strong> Laid horizontally, each 1×1.5 ft tile is <strong>1 ft high</strong> and <strong>1.5 ft wide</strong>. A <strong>7 ft</strong> high door cuts through <strong>Rows 1–7</strong>, removing <strong>2.5 ft</strong> (1.67 tiles) from each affected row.
+        </div>
+      </section>
+
+      <!-- STEP 2: CONCEPT LAYER DESIGNER (DARK, DESIGN, LIGHT, TOP) -->
+      <section class="card">
+        <div class="card-header">
+          <div class="card-title">
+            <span class="step-badge">Step 2</span>
+            <span>Concept Layers (Dark, Design, Light &amp; Top)</span>
+          </div>
+          <div class="segmented">
+            <button type="button" id="pack6Btn" class="active">6 Pcs / Box (9 sq.ft)</button>
+            <button type="button" id="pack5Btn">5 Pcs / Box (7.5 sq.ft)</button>
+          </div>
+        </div>
+
+        <!-- Quick Concept Presets -->
+        <div class="preset-grid">
+          <button type="button" class="preset-card active" data-preset="classic3">
+            <span class="p-title">Classic 3-Design</span>
+            <span class="p-desc">2 Dark + 1 Design (HL) + 4 Light</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="concept4">
+            <span class="p-title">4-Design w/ Top</span>
+            <span class="p-desc">2 Dark + 1 Design + 3 Light + 1 Top</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="simple2">
+            <span class="p-title">2-Design Simple</span>
+            <span class="p-desc">2 Dark (Bottom) + 5 Light (Upper)</span>
+          </button>
+        </div>
+
+        <!-- Interactive Row Stack + Live Elevation Preview -->
+        <div class="wall-builder-layout">
+          <div>
+            <div class="sub-heading">
+              <span>Assign Each Row (Top to Bottom)</span>
+              <span>Tap to switch</span>
+            </div>
+            <div id="rowAssignmentList" class="row-stack"></div>
+          </div>
+
+          <div class="preview-box">
+            <div class="preview-title">Live Wall Elevation</div>
+            <div id="wallVisualCanvas" class="wall-canvas"></div>
+            <div style="margin-top:8px;font-size:0.7rem;color:var(--text-light);text-align:center;">
+              Bottom = Row 1 (Floor level) &bull; Top = Row <span id="previewTopRowNum">7</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- Wastage Toggle -->
+        <div class="wastage-bar">
+          <div>
+            <div style="font-size:0.8rem;font-weight:800;color:var(--text);">Cutting &amp; Breakage Wastage</div>
+            <div style="font-size:0.72rem;color:var(--text-light);">Recommended 5%–10% for corner &amp; pipe cuts</div>
+          </div>
+          <div class="wastage-pills">
+            <button type="button" class="w-pill active" data-wastage="0">0% Exact</button>
+            <button type="button" class="w-pill" data-wastage="5">+5%</button>
+            <button type="button" class="w-pill" data-wastage="10">+10%</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- STEP 3: OPTIONAL BATHROOM FLOOR TILES (1x1 FT) -->
+      <section class="card">
+        <label class="switch-row">
+          <div>
+            <div class="card-title" style="margin-bottom:2px;">
+              <span class="step-badge">Step 3</span>
+              <span>Include Anti-Skid Floor Tiles (1×1 ft)</span>
+            </div>
+            <div style="font-size:0.76rem;color:var(--text-muted);">
+              Uses bathroom Length × Breadth (<span id="floorAreaHint">7 × 5 = 35 sq.ft</span>)
+            </div>
+          </div>
+          <span class="toggle-switch">
+            <input type="checkbox" id="includeFloorToggle" />
+            <span class="slider"></span>
+          </span>
+        </label>
+
+        <div id="floorConfigPanel" class="hidden" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
+          <div class="grid-3">
+            <div class="field">
+              <label for="floorLength">Floor Length</label>
+              <div class="input-wrap">
+                <input type="number" id="floorLength" inputmode="decimal" min="0" step="0.1" value="7" />
+                <span class="input-unit">ft</span>
+              </div>
+            </div>
+            <div class="field">
+              <label for="floorBreadth">Floor Breadth</label>
+              <div class="input-wrap">
+                <input type="number" id="floorBreadth" inputmode="decimal" min="0" step="0.1" value="5" />
+                <span class="input-unit">ft</span>
+              </div>
+            </div>
+            <div class="field">
+              <label for="floorPcsPerBox">Pcs / Box (1×1 ft)</label>
+              <div class="input-wrap">
+                <select id="floorPcsPerBox">
+                  <option value="8" selected>8 Pcs (8 sq.ft)</option>
+                  <option value="9">9 Pcs (9 sq.ft)</option>
+                  <option value="10">10 Pcs (10 sq.ft)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+
+    <!-- RIGHT COLUMN: BOX BREAKDOWN & WHATSAPP QUOTE -->
+    <aside class="sticky-results">
+      <div class="hero-summary">
+        <div class="hero-top">
+          <div>
+            <div class="hero-label">Total Boxes Required</div>
+            <div class="hero-boxes"><span id="grandTotalBoxes" style="font-size:2.4rem;color:#fff;font-weight:900;">0</span> <span>Boxes</span></div>
+          </div>
+          <div style="text-align:right;">
+            <span id="wallVsFloorPill" style="display:inline-block;background:rgba(99,102,241,0.28);border:1px solid rgba(165,180,252,0.35);color:#e0e7ff;font-size:0.72rem;font-weight:700;padding:4px 9px;border-radius:8px;">
+              Wall Only
+            </span>
+            <div style="font-size:0.74rem;color:#cbd5e1;margin-top:6px;">
+              Net Area: <strong id="netTotalAreaDisplay" style="color:#fff;">0 sq.ft</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-stats">
+          <div class="stat-chip">
+            <span class="s-lbl">Net Wall Area</span>
+            <span class="s-val" id="statNetWall">0 sq.ft</span>
+          </div>
+          <div class="stat-chip">
+            <span class="s-lbl">Deductions</span>
+            <span class="s-val" id="statDeduction">0 sq.ft</span>
+          </div>
+          <div class="stat-chip">
+            <span class="s-lbl">Total Pieces</span>
+            <span class="s-val" id="statTotalPieces">0 pcs</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Individual Design Category Cards -->
+      <div id="categoryBreakdownList" class="category-list"></div>
+
+      <!-- Grand Price Estimate & Copy Quote -->
+      <div class="quote-footer">
+        <div id="grandEstimateBar" class="grand-price-bar hidden">
+          <div>
+            <div style="font-size:0.76rem;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Estimated Total Quote</div>
+            <div style="font-size:0.72rem;color:var(--text-light);">Based on ₹/box rates entered above</div>
+          </div>
+          <div id="grandTotalRupees" style="font-size:1.45rem;font-weight:900;color:var(--primary);">₹0</div>
+        </div>
+
+        <button type="button" class="btn-whatsapp" id="copyQuoteBtn">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
+          </svg>
+          Copy WhatsApp Quote Summary
+        </button>
+      </div>
+    </aside>
+
+  </main>
+
+  <!-- Sticky Mobile Bottom Bar -->
+  <div class="mobile-sticky-bar">
+    <div>
+      <div style="font-size:1.15rem;font-weight:900;line-height:1.1;">
+        <span id="mobileBoxesCount">0</span> <span style="font-size:0.78rem;font-weight:700;color:#93c5fd;">TOTAL BOXES</span>
+      </div>
+      <div id="mobileSubSummary" style="font-size:0.72rem;color:#cbd5e1;margin-top:2px;">
+        Dark: 0 &bull; Design: 0 &bull; Light: 0
+      </div>
+    </div>
+    <button type="button" class="btn-mobile-copy" id="mobileCopyBtn">Copy Quote</button>
+  </div>
+
+  <script>
+    /**
+     * Bathroom Concept Wall & Floor Tiles Calculator
+     * Wall Tile: 1 ft (height) x 1.5 ft (width) = 1.5 sq.ft per tile
+     * Default Box: 6 pieces = 9 sq.ft (toggleable to 5 pieces = 7.5 sq.ft)
+     */
+    const WALL_TILE_HEIGHT = 1.0; // 1 ft vertical per row
+    const WALL_TILE_WIDTH = 1.5;  // 1.5 ft horizontal width
+    const WALL_TILE_SQFT = WALL_TILE_HEIGHT * WALL_TILE_WIDTH; // 1.5 sq.ft
+
+    const TILE_TYPES = {
+      dark: {
+        key: 'dark',
+        label: 'Dark (Bottom)',
+        shortLabel: 'Dark',
+        swatchBg: '#1e293b',
+        visualClass: 'v-dark',
+        pillActiveClass: 'active-dark'
+      },
+      design: {
+        key: 'design',
+        label: 'Design / Light 2 (HL)',
+        shortLabel: 'Design',
+        swatchBg: '#f59e0b',
+        visualClass: 'v-design',
+        pillActiveClass: 'active-design'
+      },
+      light: {
+        key: 'light',
+        label: 'Light 1 (Main)',
+        shortLabel: 'Light',
+        swatchBg: '#e0f2fe',
+        visualClass: 'v-light',
+        pillActiveClass: 'active-light'
+      },
+      top: {
+        key: 'top',
+        label: 'Top (Upper)',
+        shortLabel: 'Top',
+        swatchBg: '#ede9fe',
+        visualClass: 'v-top',
+        pillActiveClass: 'active-top'
+      }
+    };
+
+    // State
+    let state = {
+      inputMode: 'rect', // 'rect' or 'walls'
+      length: 7,
+      breadth: 5,
+      walls: [7, 5, 7, 5],
+      totalRows: 7,
+      doorWidth: 2.5,
+      doorHeight: 7,
+      winWidth: 0,
+      winHeight: 0,
+      wallPcsPerBox: 6,
+      wastagePercent: 0,
+      activePreset: 'classic3',
+      // Row assignments indexed from Row 1 (index 0, bottom) to Row N (top)
+      rowTypes: ['dark', 'dark', 'design', 'light', 'light', 'light', 'light'],
+      // Optional Floor
+      includeFloor: false,
+      floorLength: 7,
+      floorBreadth: 5,
+      floorPcsPerBox: 8,
+      floorManuallyEdited: false,
+      // Box Prices (₹ per box)
+      rates: {
+        dark: '',
+        design: '',
+        light: '',
+        top: '',
+        floor: ''
+      }
+    };
+
+    // DOM References
+    const els = {
+      modeRectBtn: document.getElementById('modeRectBtn'),
+      modeWallsBtn: document.getElementById('modeWallsBtn'),
+      rectInputs: document.getElementById('rectInputs'),
+      wallsInputs: document.getElementById('wallsInputs'),
+      bathLength: document.getElementById('bathLength'),
+      bathBreadth: document.getElementById('bathBreadth'),
+      totalRowsSelect: document.getElementById('totalRowsSelect'),
+      totalRowsSelectWalls: document.getElementById('totalRowsSelectWalls'),
+      wall1: document.getElementById('wall1'),
+      wall2: document.getElementById('wall2'),
+      wall3: document.getElementById('wall3'),
+      wall4: document.getElementById('wall4'),
+      perimeterDisplay: document.getElementById('perimeterDisplay'),
+      grossWallDisplay: document.getElementById('grossWallDisplay'),
+      doorWidth: document.getElementById('doorWidth'),
+      doorHeight: document.getElementById('doorHeight'),
+      winWidth: document.getElementById('winWidth'),
+      winHeight: document.getElementById('winHeight'),
+      doorRowImpactText: document.getElementById('doorRowImpactText'),
+      deductionMathNote: document.getElementById('deductionMathNote'),
+      pack6Btn: document.getElementById('pack6Btn'),
+      pack5Btn: document.getElementById('pack5Btn'),
+      presetCards: document.querySelectorAll('.preset-card'),
+      rowAssignmentList: document.getElementById('rowAssignmentList'),
+      wallVisualCanvas: document.getElementById('wallVisualCanvas'),
+      previewTopRowNum: document.getElementById('previewTopRowNum'),
+      wastagePills: document.querySelectorAll('.w-pill'),
+      includeFloorToggle: document.getElementById('includeFloorToggle'),
+      floorConfigPanel: document.getElementById('floorConfigPanel'),
+      floorAreaHint: document.getElementById('floorAreaHint'),
+      floorLength: document.getElementById('floorLength'),
+      floorBreadth: document.getElementById('floorBreadth'),
+      floorPcsPerBox: document.getElementById('floorPcsPerBox'),
+      grandTotalBoxes: document.getElementById('grandTotalBoxes'),
+      wallVsFloorPill: document.getElementById('wallVsFloorPill'),
+      netTotalAreaDisplay: document.getElementById('netTotalAreaDisplay'),
+      statNetWall: document.getElementById('statNetWall'),
+      statDeduction: document.getElementById('statDeduction'),
+      statTotalPieces: document.getElementById('statTotalPieces'),
+      categoryBreakdownList: document.getElementById('categoryBreakdownList'),
+      grandEstimateBar: document.getElementById('grandEstimateBar'),
+      grandTotalRupees: document.getElementById('grandTotalRupees'),
+      copyQuoteBtn: document.getElementById('copyQuoteBtn'),
+      mobileCopyBtn: document.getElementById('mobileCopyBtn'),
+      mobileBoxesCount: document.getElementById('mobileBoxesCount'),
+      mobileSubSummary: document.getElementById('mobileSubSummary'),
+      toast: document.getElementById('toast'),
+      openResetBtn: document.getElementById('openResetBtn'),
+      resetModal: document.getElementById('resetModal'),
+      cancelResetBtn: document.getElementById('cancelResetBtn'),
+      confirmResetBtn: document.getElementById('confirmResetBtn')
+    };
+
+    function fmt(num, decimals = 2) {
+      if (!isFinite(num) || isNaN(num)) return '0';
+      return Number(num.toFixed(decimals)).toLocaleString('en-IN');
+    }
+
+    function fmtCurrency(num) {
+      return '₹' + Math.round(num).toLocaleString('en-IN');
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      els.toast.textContent = msg;
+      els.toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => els.toast.classList.remove('show'), 2300);
+    }
+
+    function applyPreset(presetKey) {
+      state.activePreset = presetKey;
+      const n = state.totalRows;
+      const arr = [];
+
+      for (let r = 1; r <= n; r++) {
+        if (presetKey === 'classic3') {
+          // 2 Dark bottom, 1 Design/Highlighter (Row 3), rest Light
+          if (r <= 2 && n >= 3) arr.push('dark');
+          else if (r === 3 && n >= 4) arr.push('design');
+          else if (r === 1 && n < 3) arr.push('dark');
+          else arr.push('light');
+        } else if (presetKey === 'concept4') {
+          // 2 Dark bottom, 1 Design (Row 3), middle Light, 1 Top border (Row N)
+          if (r <= 2 && n >= 4) arr.push('dark');
+          else if (r === 3 && n >= 4) arr.push('design');
+          else if (r === n && n >= 4) arr.push('top');
+          else if (r === 1 && n < 4) arr.push('dark');
+          else arr.push('light');
+        } else {
+          // simple2: 2 Dark bottom, rest Light
+          if (r <= 2 && n >= 3) arr.push('dark');
+          else if (r === 1 && n < 3) arr.push('dark');
+          else arr.push('light');
+        }
+      }
+      state.rowTypes = arr;
+      updatePresetUI();
+    }
+
+    function resizeRowTypesArray(newCount) {
+      const old = state.rowTypes;
+      if (newCount === old.length) return;
+      if (state.activePreset !== 'custom') {
+        state.totalRows = newCount;
+        applyPreset(state.activePreset);
+        return;
+      }
+      const next = [];
+      for (let i = 0; i < newCount; i++) {
+        next.push(old[i] || 'light');
+      }
+      state.totalRows = newCount;
+      state.rowTypes = next;
+    }
+
+    function updatePresetUI() {
+      els.presetCards.forEach(card => {
+        card.classList.toggle('active', card.dataset.preset === state.activePreset);
+      });
+    }
+
+    function getPerimeter() {
+      if (state.inputMode === 'rect') {
+        const l = Math.max(0, parseFloat(state.length) || 0);
+        const b = Math.max(0, parseFloat(state.breadth) || 0);
+        return 2 * (l + b);
+      } else {
+        return state.walls.reduce((sum, w) => sum + Math.max(0, parseFloat(w) || 0), 0);
+      }
+    }
+
+    /**
+     * Core Row-by-Row Calculation
+     * - Each row has height = 1 ft (Row 1 is 0–1 ft from floor, Row r is (r-1)–r ft).
+     * - Door starts at floor level (0 ft) up to doorHeight:
+     *   Full/partial overlap with Row r: overlapH = clamp(doorHeight - (r - 1), 0, 1)
+     *   Effective width deducted on Row r = doorWidth * overlapH
+     * - Window centered vertically in upper middle wall (typically starting at Row 4 or top-down):
+     *   If window height > 0, deducts winWidth across ceil(winHeight) upper-middle rows proportionally.
+     */
+    function calculateAll() {
+      const perimeter = getPerimeter();
+      const totalRows = state.totalRows;
+      const doorW = Math.max(0, parseFloat(state.doorWidth) || 0);
+      const doorH = Math.max(0, parseFloat(state.doorHeight) || 0);
+      const winW = Math.max(0, parseFloat(state.winWidth) || 0);
+      const winH = Math.max(0, parseFloat(state.winHeight) || 0);
+
+      // Determine which rows a window typically sits in (sill at ~4ft, or top-aligned below ceiling)
+      const winTopRow = Math.min(totalRows, Math.max(1, totalRows - 1));
+      const winBottomHeight = Math.max(0, winTopRow - winH);
+
+      const categoryStats = {
+        dark: { rows: [], netArea: 0, exactTiles: 0 },
+        design: { rows: [], netArea: 0, exactTiles: 0 },
+        light: { rows: [], netArea: 0, exactTiles: 0 },
+        top: { rows: [], netArea: 0, exactTiles: 0 }
+      };
+
+      let grossWallArea = perimeter * totalRows;
+      let totalDoorDeductedArea = 0;
+      let totalWinDeductedArea = 0;
+      let doorRowsCovered = 0;
+
+      for (let r = 1; r <= totalRows; r++) {
+        const typeKey = state.rowTypes[r - 1] || 'light';
+        categoryStats[typeKey].rows.push(r);
+
+        // Door overlap in Row r (floor = 0 ft)
+        const doorOverlapH = Math.max(0, Math.min(1, doorH - (r - 1)));
+        if (doorOverlapH > 0 && doorW > 0) doorRowsCovered++;
+        const rowDoorDeductWidth = doorW * doorOverlapH;
+
+        // Window overlap in Row r (sill at winBottomHeight up to winTopRow)
+        let rowWinDeductWidth = 0;
+        if (winW > 0 && winH > 0) {
+          const rowStart = r - 1;
+          const rowEnd = r;
+          const overlapStart = Math.max(rowStart, winBottomHeight);
+          const overlapEnd = Math.min(rowEnd, winTopRow);
+          const winOverlapH = Math.max(0, overlapEnd - overlapStart);
+          rowWinDeductWidth = winW * winOverlapH;
+        }
+
+        const effectiveRunningWidth = Math.max(0, perimeter - rowDoorDeductWidth - rowWinDeductWidth);
+        const rowNetArea = effectiveRunningWidth * WALL_TILE_HEIGHT;
+        const rowExactTiles = rowNetArea / WALL_TILE_SQFT;
+
+        totalDoorDeductedArea += Math.min(perimeter, rowDoorDeductWidth) * WALL_TILE_HEIGHT;
+        totalWinDeductedArea += Math.min(perimeter, rowWinDeductWidth) * WALL_TILE_HEIGHT;
+
+        categoryStats[typeKey].netArea += rowNetArea;
+        categoryStats[typeKey].exactTiles += rowExactTiles;
+      }
+
+      const wastageMult = 1 + (state.wastagePercent / 100);
+      const wallPcsPerBox = state.wallPcsPerBox;
+      const wallBoxSqft = wallPcsPerBox * WALL_TILE_SQFT;
+
+      let totalWallBoxes = 0;
+      let totalWallPiecesSupplied = 0;
+      let totalNetWallArea = 0;
+
+      Object.keys(categoryStats).forEach(key => {
+        const cat = categoryStats[key];
+        totalNetWallArea += cat.netArea;
+
+        const tilesWithWastage = cat.exactTiles * wastageMult;
+        // Whole tiles required (epsilon avoids float rounding glitches like 16.000000000000004)
+        const wholeTilesNeeded = tilesWithWastage > 0 ? Math.ceil(tilesWithWastage - 1e-9) : 0;
+        const boxesNeeded = wholeTilesNeeded > 0 ? Math.ceil(wholeTilesNeeded / wallPcsPerBox) : 0;
+        const piecesSupplied = boxesNeeded * wallPcsPerBox;
+        const sparePieces = piecesSupplied - wholeTilesNeeded;
+
+        cat.tilesWithWastage = tilesWithWastage;
+        cat.wholeTilesNeeded = wholeTilesNeeded;
+        cat.boxesNeeded = boxesNeeded;
+        cat.piecesSupplied = piecesSupplied;
+        cat.sparePieces = sparePieces;
+        cat.billedArea = boxesNeeded * wallBoxSqft;
+
+        totalWallBoxes += boxesNeeded;
+        totalWallPiecesSupplied += piecesSupplied;
+      });
+
+      // Floor Calculation (1x1 ft = 1 sq.ft per tile)
+      let floorResult = null;
+      if (state.includeFloor) {
+        const fl = Math.max(0, parseFloat(state.floorLength) || 0);
+        const fb = Math.max(0, parseFloat(state.floorBreadth) || 0);
+        const netFloorArea = fl * fb;
+        const floorAreaWastage = netFloorArea * wastageMult;
+        const floorTilesNeeded = floorAreaWastage > 0 ? Math.ceil(floorAreaWastage - 1e-9) : 0;
+        const floorBoxes = floorTilesNeeded > 0 ? Math.ceil(floorTilesNeeded / state.floorPcsPerBox) : 0;
+        const floorPiecesSupplied = floorBoxes * state.floorPcsPerBox;
+        const floorSpare = floorPiecesSupplied - floorTilesNeeded;
+
+        floorResult = {
+          netArea: netFloorArea,
+          wholeTilesNeeded: floorTilesNeeded,
+          boxesNeeded: floorBoxes,
+          piecesSupplied: floorPiecesSupplied,
+          sparePieces: floorSpare,
+          pcsPerBox: state.floorPcsPerBox
+        };
+      }
+
+      return {
+        perimeter,
+        grossWallArea,
+        totalDoorDeductedArea,
+        totalWinDeductedArea,
+        totalDeduction: totalDoorDeductedArea + totalWinDeductedArea,
+        doorRowsCovered,
+        totalNetWallArea,
+        categoryStats,
+        totalWallBoxes,
+        totalWallPiecesSupplied,
+        floorResult,
+        grandTotalBoxes: totalWallBoxes + (floorResult ? floorResult.boxesNeeded : 0),
+        grandTotalPieces: totalWallPiecesSupplied + (floorResult ? floorResult.piecesSupplied : 0)
+      };
+    }
+
+    function formatRowRanges(rows) {
+      if (!rows || rows.length === 0) return 'No rows assigned';
+      if (rows.length === 1) return `Row ${rows[0]}`;
+      // Group consecutive numbers into ranges like "Rows 1–2, 5"
+      const ranges = [];
+      let start = rows[0];
+      let prev = rows[0];
+      for (let i = 1; i < rows.length; i++) {
+        if (rows[i] === prev + 1) {
+          prev = rows[i];
+        } else {
+          ranges.push(start === prev ? `${start}` : `${start}–${prev}`);
+          start = rows[i];
+          prev = rows[i];
+        }
+      }
+      ranges.push(start === prev ? `${start}` : `${start}–${prev}`);
+      return `Rows ${ranges.join(', ')} (${rows.length} ${rows.length === 1 ? 'line' : 'lines'})`;
+    }
+
+    function renderRowBuilder() {
+      const n = state.totalRows;
+      els.rowAssignmentList.innerHTML = '';
+
+      // Render from Top Row (N) down to Bottom Row (1) so it matches physical wall order
+      for (let r = n; r >= 1; r--) {
+        const currentType = state.rowTypes[r - 1] || 'light';
+        const rowEl = document.createElement('div');
+        rowEl.className = 'layer-row';
+
+        const posHint = r === 1 ? 'Bottom' : (r === n ? 'Top' : `${r - 1}–${r} ft`);
+        rowEl.innerHTML = `
+          <div class="row-label">
+            Row ${r}
+            <span>${posHint}</span>
+          </div>
+          <div class="type-pills">
+            ${Object.values(TILE_TYPES).map(t => `
+              <button type="button"
+                class="type-pill ${currentType === t.key ? t.pillActiveClass : ''}"
+                data-row="${r}"
+                data-type="${t.key}">
+                ${t.shortLabel}
+              </button>
+            `).join('')}
+          </div>
+        `;
+        els.rowAssignmentList.appendChild(rowEl);
+      }
+
+      // Attach listeners
+      els.rowAssignmentList.querySelectorAll('.type-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const r = parseInt(btn.dataset.row, 10);
+          const t = btn.dataset.type;
+          state.rowTypes[r - 1] = t;
+          state.activePreset = 'custom';
+          updatePresetUI();
+          renderRowBuilder();
+          updateUI();
+        });
+      });
+    }
+
+    function renderWallPreview(calc) {
+      const n = state.totalRows;
+      els.previewTopRowNum.textContent = n;
+      els.wallVisualCanvas.innerHTML = '';
+
+      for (let r = n; r >= 1; r--) {
+        const typeKey = state.rowTypes[r - 1] || 'light';
+        const info = TILE_TYPES[typeKey];
+        const div = document.createElement('div');
+        div.className = `wall-visual-row ${info.visualClass}`;
+        div.textContent = `R${r} • ${info.shortLabel}`;
+        els.wallVisualCanvas.appendChild(div);
+      }
+
+      // Overlay Door Cutout proportionally
+      const doorW = Math.max(0, parseFloat(state.doorWidth) || 0);
+      const doorH = Math.max(0, parseFloat(state.doorHeight) || 0);
+      if (doorW > 0 && doorH > 0 && calc.perimeter > 0) {
+        const widthPct = Math.min(55, Math.max(18, (doorW / calc.perimeter) * 100 * 1.45));
+        const heightPct = Math.min(100, (doorH / n) * 100);
+        const doorEl = document.createElement('div');
+        doorEl.className = 'door-cutout';
+        doorEl.style.width = `${widthPct}%`;
+        doorEl.style.height = `${heightPct}%`;
+        doorEl.innerHTML = `
+          <div class="door-knob"></div>
+          <span>DOOR<br>${fmt(doorW)}×${fmt(doorH)}ft</span>
+        `;
+        els.wallVisualCanvas.appendChild(doorEl);
+      }
+    }
+
+    function renderCategoryCards(calc) {
+      els.categoryBreakdownList.innerHTML = '';
+      let grandRupees = 0;
+      let hasAnyRate = false;
+
+      // Render Dark, Design, Light, Top in order
+      ['dark', 'design', 'light', 'top'].forEach(key => {
+        const cat = calc.categoryStats[key];
+        const info = TILE_TYPES[key];
+        if (cat.rows.length === 0) return;
+
+        const rateVal = parseFloat(state.rates[key]);
+        const rowSubtotal = (!isNaN(rateVal) && rateVal > 0) ? cat.boxesNeeded * rateVal : 0;
+        if (rowSubtotal > 0) {
+          grandRupees += rowSubtotal;
+          hasAnyRate = true;
+        }
+
+        const card = document.createElement('div');
+        card.className = 'cat-card';
+        card.innerHTML = `
+          <div class="cat-top">
+            <div class="cat-identity">
+              <div class="swatch-dot" style="background:${info.swatchBg};"></div>
+              <div>
+                <div class="cat-name">${info.label}</div>
+                <div class="cat-rows-tag">${formatRowRanges(cat.rows)}</div>
+              </div>
+            </div>
+            <div class="cat-box-badge">
+              <div class="cat-box-num">${cat.boxesNeeded}</div>
+              <div class="cat-box-lbl">${cat.boxesNeeded === 1 ? 'Box' : 'Boxes'}</div>
+            </div>
+          </div>
+
+          <div class="cat-metrics">
+            <div>
+              <span>Net Area</span>
+              <strong>${fmt(cat.netArea)} sq.ft</strong>
+            </div>
+            <div>
+              <span>Tiles Needed</span>
+              <strong>${cat.wholeTilesNeeded} pcs</strong>
+            </div>
+            <div>
+              <span>Supplied / Spare</span>
+              <strong>${cat.piecesSupplied} pcs (+${cat.sparePieces})</strong>
+            </div>
+          </div>
+
+          <div class="cat-rate-row">
+            <span style="color:var(--text-muted);font-weight:600;">Rate (₹ / Box):</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input type="number" min="0" step="1" placeholder="₹/box"
+                class="rate-input-mini"
+                data-rate-key="${key}"
+                value="${state.rates[key]}" />
+              ${rowSubtotal > 0 ? `<strong style="color:var(--primary);min-width:68px;text-align:right;">${fmtCurrency(rowSubtotal)}</strong>` : ''}
+            </div>
+          </div>
+        `;
+        els.categoryBreakdownList.appendChild(card);
+      });
+
+      // Optional Floor Card
+      if (calc.floorResult) {
+        const fl = calc.floorResult;
+        const rateVal = parseFloat(state.rates.floor);
+        const floorSubtotal = (!isNaN(rateVal) && rateVal > 0) ? fl.boxesNeeded * rateVal : 0;
+        if (floorSubtotal > 0) {
+          grandRupees += floorSubtotal;
+          hasAnyRate = true;
+        }
+
+        const fCard = document.createElement('div');
+        fCard.className = 'cat-card';
+        fCard.style.borderColor = '#a5b4fc';
+        fCard.innerHTML = `
+          <div class="cat-top">
+            <div class="cat-identity">
+              <div class="swatch-dot" style="background:linear-gradient(135deg,#64748b,#334155);"></div>
+              <div>
+                <div class="cat-name">Anti-Skid Floor (1×1 ft)</div>
+                <div class="cat-rows-tag">${fmt(state.floorLength)}×${fmt(state.floorBreadth)} ft &bull; ${fl.pcsPerBox} pcs/box</div>
+              </div>
+            </div>
+            <div class="cat-box-badge">
+              <div class="cat-box-num">${fl.boxesNeeded}</div>
+              <div class="cat-box-lbl">${fl.boxesNeeded === 1 ? 'Box' : 'Boxes'}</div>
+            </div>
+          </div>
+
+          <div class="cat-metrics">
+            <div>
+              <span>Floor Area</span>
+              <strong>${fmt(fl.netArea)} sq.ft</strong>
+            </div>
+            <div>
+              <span>Tiles Needed</span>
+              <strong>${fl.wholeTilesNeeded} pcs</strong>
+            </div>
+            <div>
+              <span>Supplied / Spare</span>
+              <strong>${fl.piecesSupplied} pcs (+${fl.sparePieces})</strong>
+            </div>
+          </div>
+
+          <div class="cat-rate-row">
+            <span style="color:var(--text-muted);font-weight:600;">Rate (₹ / Box):</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input type="number" min="0" step="1" placeholder="₹/box"
+                class="rate-input-mini"
+                data-rate-key="floor"
+                value="${state.rates.floor}" />
+              ${floorSubtotal > 0 ? `<strong style="color:var(--primary);min-width:68px;text-align:right;">${fmtCurrency(floorSubtotal)}</strong>` : ''}
+            </div>
+          </div>
+        `;
+        els.categoryBreakdownList.appendChild(fCard);
+      }
+
+      // Attach rate input listeners without losing focus
+      els.categoryBreakdownList.querySelectorAll('.rate-input-mini').forEach(inp => {
+        inp.addEventListener('input', (e) => {
+          const k = e.target.dataset.rateKey;
+          state.rates[k] = e.target.value;
+          updateTotalsOnly();
+        });
+      });
+
+      if (hasAnyRate) {
+        els.grandEstimateBar.classList.remove('hidden');
+        els.grandTotalRupees.textContent = fmtCurrency(grandRupees);
+      } else {
+        els.grandEstimateBar.classList.add('hidden');
+      }
+    }
+
+    function updateTotalsOnly() {
+      const calc = calculateAll();
+      let grandRupees = 0;
+      let hasAnyRate = false;
+
+      ['dark', 'design', 'light', 'top'].forEach(key => {
+        const cat = calc.categoryStats[key];
+        const r = parseFloat(state.rates[key]);
+        if (!isNaN(r) && r > 0 && cat.rows.length > 0) {
+          grandRupees += cat.boxesNeeded * r;
+          hasAnyRate = true;
+        }
+      });
+
+      if (calc.floorResult) {
+        const r = parseFloat(state.rates.floor);
+        if (!isNaN(r) && r > 0) {
+          grandRupees += calc.floorResult.boxesNeeded * r;
+          hasAnyRate = true;
+        }
+      }
+
+      if (hasAnyRate) {
+        els.grandEstimateBar.classList.remove('hidden');
+        els.grandTotalRupees.textContent = fmtCurrency(grandRupees);
+      } else {
+        els.grandEstimateBar.classList.add('hidden');
+      }
+    }
+
+    function updateUI() {
+      const calc = calculateAll();
+
+      // Update Step 1 Info
+      const fullTilesPerRow = calc.perimeter / WALL_TILE_WIDTH;
+      els.perimeterDisplay.textContent = `${fmt(calc.perimeter)} ft`;
+      els.grossWallDisplay.textContent = `${fmt(calc.grossWallArea)} sq.ft`;
+
+      const doorW = Math.max(0, parseFloat(state.doorWidth) || 0);
+      const doorH = Math.max(0, parseFloat(state.doorHeight) || 0);
+
+      if (doorW > 0 && doorH > 0) {
+        els.doorRowImpactText.textContent = `Cuts ${fmt(doorW)} ft from ${calc.doorRowsCovered} ${calc.doorRowsCovered === 1 ? 'row' : 'rows'}`;
+        els.deductionMathNote.innerHTML = `
+          <strong>Row-by-Row Door Math:</strong> Running wall width is <strong>${fmt(calc.perimeter)} ft</strong> (${fmt(fullTilesPerRow)} tiles/row).
+          A <strong>${fmt(doorW)} × ${fmt(doorH)} ft</strong> door cuts through <strong>${calc.doorRowsCovered} ${calc.doorRowsCovered === 1 ? 'row' : 'rows'}</strong> (Rows 1–${calc.doorRowsCovered}),
+          deducting <strong>${fmt(calc.totalDoorDeductedArea)} sq.ft</strong> (${fmt(calc.totalDoorDeductedArea / WALL_TILE_SQFT)} tiles) accurately across those layers.
+        `;
+      } else {
+        els.doorRowImpactText.textContent = 'No door deduction';
+        els.deductionMathNote.innerHTML = `
+          <strong>Full Wall Math:</strong> Running wall width is <strong>${fmt(calc.perimeter)} ft</strong> = <strong>${fmt(fullTilesPerRow)} tiles</strong> per horizontal row (1 ft height each).
+        `;
+      }
+
+      // Sync Floor Hint
+      const fl = Math.max(0, parseFloat(state.floorLength) || 0);
+      const fb = Math.max(0, parseFloat(state.floorBreadth) || 0);
+      els.floorAreaHint.textContent = `${fmt(fl)} × ${fmt(fb)} = ${fmt(fl * fb)} sq.ft`;
+
+      // Hero Summary
+      els.grandTotalBoxes.textContent = calc.grandTotalBoxes;
+      els.wallVsFloorPill.textContent = calc.floorResult
+        ? `${calc.totalWallBoxes} Wall + ${calc.floorResult.boxesNeeded} Floor`
+        : `${calc.totalWallBoxes} Wall Boxes`;
+
+      const totalNetAll = calc.totalNetWallArea + (calc.floorResult ? calc.floorResult.netArea : 0);
+      els.netTotalAreaDisplay.textContent = `${fmt(totalNetAll)} sq.ft`;
+      els.statNetWall.textContent = `${fmt(calc.totalNetWallArea)} sq.ft`;
+      els.statDeduction.textContent = `-${fmt(calc.totalDeduction)} sq.ft`;
+      els.statTotalPieces.textContent = `${calc.grandTotalPieces} pcs`;
+
+      // Mobile Sticky Bar
+      els.mobileBoxesCount.textContent = calc.grandTotalBoxes;
+      const d = calc.categoryStats.dark.boxesNeeded;
+      const hl = calc.categoryStats.design.boxesNeeded;
+      const l = calc.categoryStats.light.boxesNeeded;
+      const t = calc.categoryStats.top.boxesNeeded;
+      const parts = [];
+      if (calc.categoryStats.dark.rows.length) parts.push(`Dark: ${d}`);
+      if (calc.categoryStats.design.rows.length) parts.push(`Design: ${hl}`);
+      if (calc.categoryStats.light.rows.length) parts.push(`Light: ${l}`);
+      if (calc.categoryStats.top.rows.length) parts.push(`Top: ${t}`);
+      if (calc.floorResult) parts.push(`Floor: ${calc.floorResult.boxesNeeded}`);
+      els.mobileSubSummary.textContent = parts.join(' • ');
+
+      renderWallPreview(calc);
+      renderCategoryCards(calc);
+    }
+
+    function copyWhatsAppQuote() {
+      const calc = calculateAll();
+      const lines = [
+        `*BATHROOM TILES ESTIMATE*`,
+        `Wall Tile: 1×1.5 ft (12×18″) • ${state.wallPcsPerBox} Pcs/Box`,
+        `Wall Perimeter: ${fmt(calc.perimeter)} ft × ${state.totalRows} ft height`,
+        `Door/Window Deducted: -${fmt(calc.totalDeduction)} sq.ft`,
+        `Net Wall Area: ${fmt(calc.totalNetWallArea)} sq.ft${state.wastagePercent > 0 ? ` (+${state.wastagePercent}% wastage)` : ''}`,
+        ``,
+        `*WALL BOXES BREAKDOWN:*`
+      ];
+
+      let grandRupees = 0;
+      let hasRates = false;
+
+      ['dark', 'design', 'light', 'top'].forEach(key => {
+        const cat = calc.categoryStats[key];
+        if (cat.rows.length === 0) return;
+        const info = TILE_TYPES[key];
+        const r = parseFloat(state.rates[key]);
+        let pricePart = '';
+        if (!isNaN(r) && r > 0) {
+          const sub = cat.boxesNeeded * r;
+          grandRupees += sub;
+          hasRates = true;
+          pricePart = ` — ${fmtCurrency(sub)} (@ ₹${fmt(r)}/box)`;
+        }
+        lines.push(`• *${info.label}* (${formatRowRanges(cat.rows)}): *${cat.boxesNeeded} Boxes* (${cat.wholeTilesNeeded} pcs)${pricePart}`);
+      });
+
+      if (calc.floorResult) {
+        const fl = calc.floorResult;
+        const r = parseFloat(state.rates.floor);
+        let pricePart = '';
+        if (!isNaN(r) && r > 0) {
+          const sub = fl.boxesNeeded * r;
+          grandRupees += sub;
+          hasRates = true;
+          pricePart = ` — ${fmtCurrency(sub)} (@ ₹${fmt(r)}/box)`;
+        }
+        lines.push(
+          ``,
+          `*FLOOR TILES (1×1 ft • ${fl.pcsPerBox} Pcs/Box):*`,
+          `• Anti-Skid Floor (${fmt(state.floorLength)}×${fmt(state.floorBreadth)} ft): *${fl.boxesNeeded} Boxes* (${fl.wholeTilesNeeded} pcs)${pricePart}`
+        );
+      }
+
+      lines.push(``, `*TOTAL BOXES TO ORDER: ${calc.grandTotalBoxes} Boxes*`);
+      if (hasRates) {
+        lines.push(`*ESTIMATED TOTAL: ${fmtCurrency(grandRupees)}*`);
+      }
+
+      const text = lines.join('\n');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('WhatsApp quote copied!');
+      } catch (err) {
+        showToast('Unable to copy automatically');
+      }
+      document.body.removeChild(ta);
+    }
+
+    // Event Bindings
+    els.modeRectBtn.addEventListener('click', () => {
+      state.inputMode = 'rect';
+      els.modeRectBtn.classList.add('active');
+      els.modeWallsBtn.classList.remove('active');
+      els.rectInputs.classList.remove('hidden');
+      els.wallsInputs.classList.add('hidden');
+      updateUI();
+    });
+
+    els.modeWallsBtn.addEventListener('click', () => {
+      state.inputMode = 'walls';
+      els.modeWallsBtn.classList.add('active');
+      els.modeRectBtn.classList.remove('active');
+      els.wallsInputs.classList.remove('hidden');
+      els.rectInputs.classList.add('hidden');
+      updateUI();
+    });
+
+    els.bathLength.addEventListener('input', (e) => {
+      state.length = e.target.value;
+      if (!state.floorManuallyEdited) {
+        state.floorLength = e.target.value;
+        els.floorLength.value = e.target.value;
+      }
+      updateUI();
+    });
+
+    els.bathBreadth.addEventListener('input', (e) => {
+      state.breadth = e.target.value;
+      if (!state.floorManuallyEdited) {
+        state.floorBreadth = e.target.value;
+        els.floorBreadth.value = e.target.value;
+      }
+      updateUI();
+    });
+
+    [els.wall1, els.wall2, els.wall3, els.wall4].forEach((inp, idx) => {
+      inp.addEventListener('input', (e) => {
+        state.walls[idx] = e.target.value;
+        updateUI();
+      });
+    });
+
+    function handleRowsChange(val) {
+      const n = parseInt(val, 10) || 7;
+      els.totalRowsSelect.value = n;
+      els.totalRowsSelectWalls.value = n;
+      resizeRowTypesArray(n);
+      renderRowBuilder();
+      updateUI();
+    }
+
+    els.totalRowsSelect.addEventListener('change', (e) => handleRowsChange(e.target.value));
+    els.totalRowsSelectWalls.addEventListener('change', (e) => handleRowsChange(e.target.value));
+
+    els.doorWidth.addEventListener('input', (e) => { state.doorWidth = e.target.value; updateUI(); });
+    els.doorHeight.addEventListener('input', (e) => { state.doorHeight = e.target.value; updateUI(); });
+    els.winWidth.addEventListener('input', (e) => { state.winWidth = e.target.value; updateUI(); });
+    els.winHeight.addEventListener('input', (e) => { state.winHeight = e.target.value; updateUI(); });
+
+    els.pack6Btn.addEventListener('click', () => {
+      state.wallPcsPerBox = 6;
+      els.pack6Btn.classList.add('active');
+      els.pack5Btn.classList.remove('active');
+      updateUI();
+    });
+
+    els.pack5Btn.addEventListener('click', () => {
+      state.wallPcsPerBox = 5;
+      els.pack5Btn.classList.add('active');
+      els.pack6Btn.classList.remove('active');
+      updateUI();
+    });
+
+    els.presetCards.forEach(card => {
+      card.addEventListener('click', () => {
+        applyPreset(card.dataset.preset);
+        renderRowBuilder();
+        updateUI();
+      });
+    });
+
+    els.wastagePills.forEach(pill => {
+      pill.addEventListener('click', () => {
+        state.wastagePercent = parseFloat(pill.dataset.wastage) || 0;
+        els.wastagePills.forEach(p => p.classList.toggle('active', p === pill));
+        updateUI();
+      });
+    });
+
+    els.includeFloorToggle.addEventListener('change', (e) => {
+      state.includeFloor = e.target.checked;
+      els.floorConfigPanel.classList.toggle('hidden', !state.includeFloor);
+      updateUI();
+    });
+
+    els.floorLength.addEventListener('input', (e) => {
+      state.floorManuallyEdited = true;
+      state.floorLength = e.target.value;
+      updateUI();
+    });
+
+    els.floorBreadth.addEventListener('input', (e) => {
+      state.floorManuallyEdited = true;
+      state.floorBreadth = e.target.value;
+      updateUI();
+    });
+
+    els.floorPcsPerBox.addEventListener('change', (e) => {
+      state.floorPcsPerBox = parseInt(e.target.value, 10) || 8;
+      updateUI();
+    });
+
+    els.copyQuoteBtn.addEventListener('click', copyWhatsAppQuote);
+    els.mobileCopyBtn.addEventListener('click', copyWhatsAppQuote);
+
+    // Reset Modal
+    els.openResetBtn.addEventListener('click', () => els.resetModal.classList.add('open'));
+    els.cancelResetBtn.addEventListener('click', () => els.resetModal.classList.remove('open'));
+    els.confirmResetBtn.addEventListener('click', () => {
+      state = {
+        inputMode: 'rect',
+        length: 7,
+        breadth: 5,
+        walls: [7, 5, 7, 5],
+        totalRows: 7,
+        doorWidth: 2.5,
+        doorHeight: 7,
+        winWidth: 0,
+        winHeight: 0,
+        wallPcsPerBox: 6,
+        wastagePercent: 0,
+        activePreset: 'classic3',
+        rowTypes: ['dark', 'dark', 'design', 'light', 'light', 'light', 'light'],
+        includeFloor: false,
+        floorLength: 7,
+        floorBreadth: 5,
+        floorPcsPerBox: 8,
+        floorManuallyEdited: false,
+        rates: { dark: '', design: '', light: '', top: '', floor: '' }
+      };
+
+      els.bathLength.value = 7;
+      els.bathBreadth.value = 5;
+      els.wall1.value = 7; els.wall2.value = 5; els.wall3.value = 7; els.wall4.value = 5;
+      els.totalRowsSelect.value = 7;
+      els.totalRowsSelectWalls.value = 7;
+      els.doorWidth.value = 2.5;
+      els.doorHeight.value = 7;
+      els.winWidth.value = 0;
+      els.winHeight.value = 0;
+      els.includeFloorToggle.checked = false;
+      els.floorConfigPanel.classList.add('hidden');
+      els.floorLength.value = 7;
+      els.floorBreadth.value = 5;
+      els.floorPcsPerBox.value = 8;
+      els.pack6Btn.classList.add('active');
+      els.pack5Btn.classList.remove('active');
+      els.wastagePills.forEach(p => p.classList.toggle('active', p.dataset.wastage === '0'));
+
+      updatePresetUI();
+      renderRowBuilder();
+      updateUI();
+      els.resetModal.classList.remove('open');
+      showToast('Calculator reset');
+    });
+
+    // Initial Render
+    renderRowBuilder();
+    updateUI();
+  </script>
+</body>
+</html>

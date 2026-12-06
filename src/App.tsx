@@ -1,0 +1,1398 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowRight,
+  BarChart3,
+  Bath,
+  Calculator,
+  Download,
+  Grid2x2,
+  Home,
+  Layers,
+  Package,
+  Plus,
+  Receipt,
+  RotateCcw,
+  Trash2,
+  Upload,
+  Users,
+} from 'lucide-react'
+import {
+  calculateEstimate,
+  findBathroomEstimateRows,
+  formatFraction,
+  formatINRExactTwoDecimals,
+  getBoxCoverageSqFt,
+  PRESET_TILES,
+  type DimensionUnit,
+  type RoomEntry,
+  type RoundingMode,
+  type SizeBillingConfig,
+  type TileSpec,
+} from './lib/tileCalculator'
+import {
+  addReturnedBoxesToInventory,
+  applyCustomerCreditPayment,
+  type BillLineItem,
+  BILLS_STORAGE_KEY,
+  buildBillItemsFromRoomSummary,
+  buildMultiBathroomAndRoomsBillItems,
+  createFullShopBackup,
+  deductInventoryStock,
+  type EmployeeProfile,
+  EMPLOYEES_STORAGE_KEY,
+  type ExpenseEntry,
+  EXPENSES_STORAGE_KEY,
+  INVOICE_SEQ_STORAGE_KEY,
+  type InventoryItem,
+  INVENTORY_STORAGE_KEY,
+  loadEmployees,
+  loadExpenses,
+  loadInventory,
+  loadNextInvoiceSerial,
+  loadProfitTiers,
+  loadSavedBills,
+  loadTileReturns,
+  markCustomerCreditReminded,
+  type ProfitThresholdTier,
+  PROFIT_TIERS_STORAGE_KEY,
+  restoreInventoryFromBill,
+  reverseReturnedBoxesFromInventory,
+  saveBills,
+  type SavedBill,
+  saveEmployees,
+  saveExpenses,
+  saveInventory,
+  saveNextInvoiceSerial,
+  saveProfitTiers,
+  saveTileReturns,
+  type TileReturnRecord,
+  TILE_RETURNS_STORAGE_KEY,
+  validateFullShopBackup,
+} from './lib/inventoryStore'
+import BathroomConceptCalculator, {
+  type BathroomSelectionSignal,
+  type CalculatedBathroomPayload,
+  type LinkedBathroomSpec,
+} from './components/BathroomConceptCalculator'
+import BillingTab, { type BillingHeader } from './components/BillingTab'
+import BillSummaryTab from './components/BillSummaryTab'
+import ExpensesTab from './components/ExpensesTab'
+import HomeTab, { type AppTabId } from './components/HomeTab'
+import ReturnsTab from './components/ReturnsTab'
+import StockInventoryTab from './components/StockInventoryTab'
+
+function todayISO(): string {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function makeRoomId(): string {
+  return `room-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+}
+
+function sanitizeDecimalInput(value: string): string | null {
+  if (value === '') return ''
+  if (/^\d*\.?\d*$/.test(value)) return value
+  return null
+}
+
+const ROOM_NAME_PRESETS = [
+  'Living Room',
+  'Master Bedroom',
+  'Bedroom',
+  'Kitchen',
+  'Bathroom',
+  'Porch / Sit-out',
+]
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<AppTabId>('home')
+  const [tiles, setTiles] = useState<TileSpec[]>(PRESET_TILES)
+  const [rooms, setRooms] = useState<RoomEntry[]>([
+    {
+      id: makeRoomId(),
+      name: 'Living Room',
+      lengthFt: '',
+      breadthFt: '',
+      tileId: PRESET_TILES[0].id,
+    },
+  ])
+  const [billingByTile, setBillingByTile] = useState<
+    Record<string, SizeBillingConfig>
+  >({})
+
+  // Offline Stock Inventory & Bills (localStorage)
+  const [inventory, setInventory] = useState<InventoryItem[]>(() =>
+    loadInventory(),
+  )
+  const [savedBills, setSavedBills] = useState<SavedBill[]>(() =>
+    loadSavedBills(),
+  )
+  const [nextInvoiceSerial, setNextInvoiceSerial] = useState<number>(() =>
+    loadNextInvoiceSerial(),
+  )
+  const [profitTiers, setProfitTiers] = useState<ProfitThresholdTier[]>(() =>
+    loadProfitTiers(),
+  )
+  const [tileReturns, setTileReturns] = useState<TileReturnRecord[]>(() =>
+    loadTileReturns(),
+  )
+  const [employees, setEmployees] = useState<EmployeeProfile[]>(() =>
+    loadEmployees(),
+  )
+  const [expenses, setExpenses] = useState<ExpenseEntry[]>(() => loadExpenses())
+  const [billItems, setBillItems] = useState<BillLineItem[]>([])
+  const [billHeader, setBillHeader] = useState<BillingHeader>(() => ({
+    date: todayISO(),
+    customerName: '',
+    customerPhone: '',
+    villageSite: '',
+    paymentMode: 'Cash',
+  }))
+  const [carryOverNote, setCarryOverNote] = useState('')
+  const [selectedBathRoomId, setSelectedBathRoomId] = useState('')
+  const [bathSelectionSignal, setBathSelectionSignal] =
+    useState<BathroomSelectionSignal | null>(null)
+  const [backupBanner, setBackupBanner] = useState<{
+    type: 'ok' | 'err'
+    text: string
+  } | null>(null)
+  const fullBackupInputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    saveInventory(inventory)
+  }, [inventory])
+
+  useEffect(() => {
+    saveBills(savedBills)
+  }, [savedBills])
+
+  useEffect(() => {
+    saveNextInvoiceSerial(nextInvoiceSerial)
+  }, [nextInvoiceSerial])
+
+  useEffect(() => {
+    saveProfitTiers(profitTiers)
+  }, [profitTiers])
+
+  useEffect(() => {
+    saveTileReturns(tileReturns)
+  }, [tileReturns])
+
+  useEffect(() => {
+    saveEmployees(employees)
+  }, [employees])
+
+  useEffect(() => {
+    saveExpenses(expenses)
+  }, [expenses])
+
+  useEffect(() => {
+    function handleStorageSync(event: StorageEvent) {
+      if (event.storageArea && event.storageArea !== window.localStorage) return
+      switch (event.key) {
+        case INVENTORY_STORAGE_KEY:
+          setInventory(loadInventory())
+          break
+        case BILLS_STORAGE_KEY:
+          setSavedBills(loadSavedBills())
+          break
+        case INVOICE_SEQ_STORAGE_KEY:
+          setNextInvoiceSerial(loadNextInvoiceSerial())
+          break
+        case PROFIT_TIERS_STORAGE_KEY:
+          setProfitTiers(loadProfitTiers())
+          break
+        case TILE_RETURNS_STORAGE_KEY:
+          setTileReturns(loadTileReturns())
+          break
+        case EMPLOYEES_STORAGE_KEY:
+          setEmployees(loadEmployees())
+          break
+        case EXPENSES_STORAGE_KEY:
+          setExpenses(loadExpenses())
+          break
+        default:
+          break
+      }
+    }
+
+    window.addEventListener('storage', handleStorageSync)
+    return () => window.removeEventListener('storage', handleStorageSync)
+  }, [])
+
+  // Optional custom tile form state
+  const [showCustomForm, setShowCustomForm] = useState(false)
+  const [customWidth, setCustomWidth] = useState('')
+  const [customHeight, setCustomHeight] = useState('')
+  const [customUnit, setCustomUnit] = useState<DimensionUnit>('ft')
+  const [customPieces, setCustomPieces] = useState('')
+  const [customError, setCustomError] = useState('')
+
+  const summary = useMemo(
+    () => calculateEstimate(rooms, tiles, billingByTile),
+    [rooms, tiles, billingByTile],
+  )
+
+  const bathroomRows = useMemo(
+    () => findBathroomEstimateRows(summary.sizeRows),
+    [summary.sizeRows],
+  )
+
+  const linkedBathrooms: LinkedBathroomSpec[] = useMemo(
+    () =>
+      bathroomRows.map((r) => ({
+        roomId: r.id,
+        roomName: r.roomName,
+        lengthFt: r.room.lengthFt,
+        breadthFt: r.room.breadthFt,
+        boxRate: r.pricePerBox.gt(0) ? r.pricePerBox.toString() : '',
+      })),
+    [bathroomRows],
+  )
+
+  const otherRoomsCount = summary.sizeRows.length - bathroomRows.length
+
+  const targetBathRow = useMemo(() => {
+    if (bathroomRows.length === 0) return null
+    return (
+      bathroomRows.find((r) => r.id === selectedBathRoomId) ?? bathroomRows[0]
+    )
+  }, [bathroomRows, selectedBathRoomId])
+
+  function handleAddRoom(presetName = '') {
+    const lastTileId =
+      rooms.length > 0 ? rooms[rooms.length - 1].tileId : tiles[0].id
+    const nextIndex = rooms.length + 1
+    setRooms((prev) => [
+      ...prev,
+      {
+        id: makeRoomId(),
+        name: presetName || `Room ${nextIndex}`,
+        lengthFt: '',
+        breadthFt: '',
+        tileId: lastTileId,
+      },
+    ])
+  }
+
+  function handleUpdateRoom(
+    id: string,
+    patch: Partial<RoomEntry>,
+    decimalField?: 'lengthFt' | 'breadthFt',
+  ) {
+    if (decimalField && patch[decimalField] !== undefined) {
+      const clean = sanitizeDecimalInput(patch[decimalField]!)
+      if (clean === null) return
+      patch = { ...patch, [decimalField]: clean }
+    }
+    setRooms((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)))
+  }
+
+  function handleRemoveRoom(id: string) {
+    setRooms((prev) => {
+      if (prev.length <= 1) {
+        return [
+          {
+            id: makeRoomId(),
+            name: 'Room 1',
+            lengthFt: '',
+            breadthFt: '',
+            tileId: tiles[0].id,
+          },
+        ]
+      }
+      return prev.filter((r) => r.id !== id)
+    })
+  }
+
+  function handleSetRounding(tileId: string, rounding: RoundingMode) {
+    setBillingByTile((prev) => ({
+      ...prev,
+      [tileId]: {
+        rounding,
+        pricePerBox: prev[tileId]?.pricePerBox ?? '',
+        includeSkirting: prev[tileId]?.includeSkirting ?? false,
+      },
+    }))
+  }
+
+  function handleSetPrice(tileId: string, rawValue: string) {
+    const clean = sanitizeDecimalInput(rawValue)
+    if (clean === null) return
+    setBillingByTile((prev) => ({
+      ...prev,
+      [tileId]: {
+        rounding: prev[tileId]?.rounding ?? 'ceil',
+        pricePerBox: clean,
+        includeSkirting: prev[tileId]?.includeSkirting ?? false,
+      },
+    }))
+  }
+
+  function handleToggleSkirting(tileId: string, includeSkirting: boolean) {
+    setBillingByTile((prev) => ({
+      ...prev,
+      [tileId]: {
+        rounding: prev[tileId]?.rounding ?? 'ceil',
+        pricePerBox: prev[tileId]?.pricePerBox ?? '',
+        includeSkirting,
+      },
+    }))
+  }
+
+  function handleAddCustomTile() {
+    const w = Number(customWidth)
+    const h = Number(customHeight)
+    const pcs = Number(customPieces)
+    if (
+      !customWidth ||
+      !customHeight ||
+      Number.isNaN(w) ||
+      Number.isNaN(h) ||
+      w <= 0 ||
+      h <= 0
+    ) {
+      setCustomError('Enter valid positive tile width and height.')
+      return
+    }
+    if (!Number.isInteger(pcs) || pcs <= 0) {
+      setCustomError('Pieces per box must be a whole number (1 or more).')
+      return
+    }
+    const newTile: TileSpec = {
+      id: `custom-${Date.now()}`,
+      name: `${customWidth} × ${customHeight} ${customUnit}`,
+      width: customWidth.trim(),
+      height: customHeight.trim(),
+      unit: customUnit,
+      piecesPerBox: pcs,
+      isCustom: true,
+    }
+    setTiles((prev) => [...prev, newTile])
+    setCustomWidth('')
+    setCustomHeight('')
+    setCustomPieces('')
+    setCustomError('')
+    setShowCustomForm(false)
+  }
+
+  function handleResetAll() {
+    setRooms([
+      {
+        id: makeRoomId(),
+        name: 'Living Room',
+        lengthFt: '',
+        breadthFt: '',
+        tileId: tiles[0].id,
+      },
+    ])
+    setBillingByTile({})
+    setBathSelectionSignal(null)
+  }
+
+  function handleSendToBathroomConcept() {
+    if (!targetBathRow) return
+    setBathSelectionSignal({
+      bathroomId: targetBathRow.id,
+      nonce: Date.now(),
+    })
+    setActiveTab('bathroom')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  function handleProceedFromRooms() {
+    if (summary.validRoomCount === 0) return
+    const items = buildBillItemsFromRoomSummary(summary)
+    setBillItems(items)
+    setCarryOverNote(
+      `Carried over ${items.length} ${items.length === 1 ? 'item' : 'items'} (${summary.grandTotalBoxes} boxes) from Room & Size Estimate.`,
+    )
+    setBillHeader((h) => ({
+      ...h,
+      date: todayISO(),
+    }))
+    setActiveTab('billing')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  function handleProceedFromBathroom(
+    bathrooms: CalculatedBathroomPayload[],
+    includeOtherRooms: boolean,
+  ) {
+    const replacedIds = new Set(
+      bathrooms
+        .map((b) => b.roomId)
+        .filter((id): id is string => Boolean(id)),
+    )
+    const items = buildMultiBathroomAndRoomsBillItems(
+      includeOtherRooms ? summary : null,
+      replacedIds,
+      bathrooms,
+    )
+
+    if (items.length === 0) return
+    const totalCarried = items.reduce((sum, item) => sum + item.boxes, 0)
+    const bathNames = bathrooms.map((b) => b.label).join(', ')
+    setBillItems(items)
+    setCarryOverNote(
+      includeOtherRooms && otherRoomsCount > 0
+        ? `Carried over ${items.length} items (${totalCarried} boxes): Room Estimate + Bathroom Concept (${bathNames}).`
+        : `Carried over ${items.length} ${items.length === 1 ? 'item' : 'items'} (${totalCarried} boxes) from Bathroom Concept (${bathNames}).`,
+    )
+    setBillHeader((h) => ({
+      ...h,
+      date: todayISO(),
+    }))
+    setActiveTab('billing')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  function handleConfirmBill(bill: SavedBill) {
+    setInventory((prev) => deductInventoryStock(prev, billItems))
+    setSavedBills((prev) => [bill, ...prev])
+    setNextInvoiceSerial((s) => s + 1)
+    setCarryOverNote('')
+  }
+
+  function handleDeleteSavedBill(billId: string, restoreStock: boolean) {
+    const target = savedBills.find((b) => b.id === billId)
+    if (target) {
+      const paymentCount = target.creditPayments?.length ?? 0
+      const returnCount = target.returns?.length ?? 0
+      if (paymentCount > 0 || returnCount > 0) {
+        const historyParts = [
+          paymentCount > 0
+            ? `${paymentCount} installment payment${paymentCount === 1 ? '' : 's'}`
+            : '',
+          returnCount > 0
+            ? `${returnCount} return${returnCount === 1 ? '' : 's'}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' and ')
+        if (
+          !window.confirm(
+            `Deleting this bill will permanently erase its ${historyParts} history and alter the customer credit ledger. Continue?`,
+          )
+        ) {
+          return
+        }
+      }
+    }
+    if (restoreStock && target) {
+      setInventory((prev) => restoreInventoryFromBill(prev, target))
+    }
+    setSavedBills((prev) => prev.filter((b) => b.id !== billId))
+  }
+
+  function handleRecordStandaloneReturn(record: TileReturnRecord) {
+    setInventory((prev) =>
+      addReturnedBoxesToInventory(
+        prev,
+        record.inventoryItemId,
+        record.boxesReturned,
+      ),
+    )
+    setTileReturns((prev) => [record, ...prev])
+  }
+
+  function handleDeleteStandaloneReturn(returnId: string) {
+    const target = tileReturns.find((r) => r.id === returnId)
+    if (target && target.boxesReturned > 0) {
+      setInventory((prev) =>
+        reverseReturnedBoxesFromInventory(
+          prev,
+          target.inventoryItemId,
+          target.boxesReturned,
+        ),
+      )
+    }
+    setTileReturns((prev) => prev.filter((r) => r.id !== returnId))
+  }
+
+  function showBackupMsg(type: 'ok' | 'err', text: string) {
+    setBackupBanner({ type, text })
+    window.setTimeout(() => {
+      setBackupBanner((cur) => (cur?.text === text ? null : cur))
+    }, 5000)
+  }
+
+  function handleExportFullBackup() {
+    const backup = createFullShopBackup(
+      inventory,
+      savedBills,
+      nextInvoiceSerial,
+      profitTiers,
+      tileReturns,
+      employees,
+      expenses,
+    )
+    const blob = new Blob([JSON.stringify(backup, null, 2)], {
+      type: 'application/json',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `sri-rangam-full-backup-${todayISO()}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    showBackupMsg(
+      'ok',
+      `Exported full shop backup (${inventory.length} tiles, ${savedBills.length} bills, ${tileReturns.length} returns).`,
+    )
+  }
+
+  function handleRestoreBackupFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ''))
+        const valid = validateFullShopBackup(parsed)
+        if (!valid) {
+          showBackupMsg(
+            'err',
+            'Invalid backup file. Please choose a Full Shop Backup (.json) exported from Sri Rangam Traders.',
+          )
+          return
+        }
+        if (
+          !window.confirm(
+            'Replace ALL current shop data with this backup? This cannot be undone.',
+          )
+        ) {
+          return
+        }
+        handleResetBillDraft()
+        setInventory(valid.inventory)
+        setSavedBills(valid.bills)
+        setNextInvoiceSerial(valid.nextInvoiceSerial)
+        setProfitTiers(valid.profitTiers)
+        setTileReturns(valid.tileReturns ?? [])
+        setEmployees(valid.employees ?? [])
+        setExpenses(valid.expenses ?? [])
+        showBackupMsg(
+          'ok',
+          `Restored full shop backup: ${valid.inventory.length} tiles & ${valid.bills.length} bills loaded.`,
+        )
+      } catch {
+        showBackupMsg('err', 'Could not read JSON backup file.')
+      }
+    }
+    reader.readAsText(file)
+  }
+
+  function handleRecordCreditPayment(
+    personKey: string,
+    amount: string,
+    date: string,
+    mode: 'Cash' | 'UPI',
+    note?: string,
+  ) {
+    setSavedBills((prev) =>
+      applyCustomerCreditPayment(prev, personKey, amount, date, mode, note),
+    )
+  }
+
+  function handleMarkCreditReminded(personKey: string, reminderDate: string) {
+    setSavedBills((prev) =>
+      markCustomerCreditReminded(prev, personKey, reminderDate),
+    )
+  }
+
+  function handleResetBillDraft() {
+    setBillItems([])
+    setCarryOverNote('')
+    setBillHeader({
+      date: todayISO(),
+      customerName: '',
+      customerPhone: '',
+      villageSite: '',
+      paymentMode: 'Cash',
+    })
+  }
+
+  const lowStockCount = useMemo(
+    () => inventory.filter((i) => i.boxes < 20).length,
+    [inventory],
+  )
+
+  return (
+    <>
+      <div className="app-shell">
+        {/* Top Bar */}
+        <header className="topbar no-print">
+          <button
+            type="button"
+            className="brand brand-btn"
+            onClick={() => setActiveTab('home')}
+          >
+            <div className="brand-mark">
+              <Grid2x2 size={22} />
+            </div>
+            <div style={{ textAlign: 'left' }}>
+              <h1>Sri Rangam Traders</h1>
+              <p>Pavagada · Tiles Showroom &amp; Godown</p>
+            </div>
+          </button>
+
+          <div className="topbar-actions">
+            {(activeTab === 'home' || activeTab === 'summary') && (
+              <>
+                <input
+                  ref={fullBackupInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  style={{ display: 'none' }}
+                  onChange={handleRestoreBackupFile}
+                />
+                <button
+                  type="button"
+                  className="btn btn-outline-light"
+                  onClick={() => fullBackupInputRef.current?.click()}
+                  title="Restore Full Shop Backup (Tiles, Bills & Credit Khata)"
+                >
+                  <Upload size={15} />
+                  Restore
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-light"
+                  onClick={handleExportFullBackup}
+                  title="Download Full Shop Backup (.json)"
+                >
+                  <Download size={15} />
+                  Backup Shop
+                </button>
+              </>
+            )}
+            {activeTab === 'rooms' && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-outline-light"
+                  onClick={handleResetAll}
+                  title="Start a fresh estimate"
+                >
+                  <RotateCcw size={15} />
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-proceed"
+                  onClick={handleProceedFromRooms}
+                  disabled={summary.validRoomCount === 0}
+                >
+                  Proceed to Billing
+                  <ArrowRight size={15} />
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+
+        {/* Main Navigation Tabs */}
+        <nav className="mode-tabs no-print" aria-label="Main navigation">
+          <button
+            type="button"
+            className={`mode-tab ${activeTab === 'home' ? 'active' : ''}`}
+            onClick={() => setActiveTab('home')}
+          >
+            <Home size={16} />
+            Home
+          </button>
+          <button
+            type="button"
+            className={`mode-tab ${activeTab === 'rooms' ? 'active' : ''}`}
+            onClick={() => setActiveTab('rooms')}
+          >
+            <Layers size={16} />
+            Estimate
+          </button>
+          <button
+            type="button"
+            className={`mode-tab ${activeTab === 'bathroom' ? 'active' : ''}`}
+            onClick={() => setActiveTab('bathroom')}
+          >
+            <Bath size={16} />
+            Bathroom
+          </button>
+          <button
+            type="button"
+            className={`mode-tab ${activeTab === 'billing' ? 'active' : ''}`}
+            onClick={() => setActiveTab('billing')}
+          >
+            <Receipt size={16} />
+            Billing
+            {billItems.length > 0 && (
+              <span className="mode-tab-badge">{billItems.length}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={`mode-tab ${activeTab === 'returns' ? 'active' : ''}`}
+            onClick={() => setActiveTab('returns')}
+          >
+            <RotateCcw size={16} />
+            Returns
+          </button>
+          <button
+            type="button"
+            className={`mode-tab ${activeTab === 'inventory' ? 'active' : ''}`}
+            onClick={() => setActiveTab('inventory')}
+          >
+            <Package size={16} />
+            Inventory
+            {lowStockCount > 0 && (
+              <span className="mode-tab-badge warn">{lowStockCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={`mode-tab ${activeTab === 'expenses' ? 'active' : ''}`}
+            onClick={() => setActiveTab('expenses')}
+          >
+            <Users size={16} />
+            Expenses
+          </button>
+          <button
+            type="button"
+            className={`mode-tab ${activeTab === 'summary' ? 'active' : ''}`}
+            onClick={() => setActiveTab('summary')}
+          >
+            <BarChart3 size={16} />
+            Summary
+          </button>
+        </nav>
+
+        {backupBanner && (
+          <div
+            className={`inv-banner ${backupBanner.type} no-print`}
+            role="status"
+            style={{ marginBottom: 18 }}
+          >
+            <span>{backupBanner.text}</span>
+          </div>
+        )}
+
+        {activeTab === 'home' && (
+          <HomeTab
+            inventory={inventory}
+            bills={savedBills}
+            employees={employees}
+            expenses={expenses}
+            tileReturns={tileReturns}
+            todayDate={todayISO()}
+            onNavigate={(tab) => {
+              setActiveTab(tab)
+              window.scrollTo({ top: 0, behavior: 'smooth' })
+            }}
+          />
+        )}
+
+        {activeTab === 'rooms' && (
+          <div className="no-print">
+        {/* Step 1: Rooms & Measurements */}
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">
+                <span className="step-pill">1</span>
+                Rooms &amp; Tile Sizes
+              </h2>
+            </div>
+            <button
+              type="button"
+              className="btn btn-light btn-xs"
+              onClick={() => setShowCustomForm((s) => !s)}
+            >
+              <Plus size={14} />
+              {showCustomForm ? 'Close' : 'Custom Size'}
+            </button>
+          </div>
+
+          <div className="card-body">
+            {/* Tile Size Quick Legend */}
+            <div className="tile-legend">
+              {tiles.map((t) => {
+                const cov = getBoxCoverageSqFt(t)
+                return (
+                  <span key={t.id} className="tile-chip">
+                    <strong>{t.name}</strong> · {t.piecesPerBox} pcs/box (
+                    <span className="mono">{formatFraction(cov, 2)}</span>{' '}
+                    sq.ft/box)
+                  </span>
+                )
+              })}
+            </div>
+
+            {showCustomForm && (
+              <div className="custom-tile-box">
+                <div>
+                  <label className="field-label" htmlFor="ct-width">
+                    Width
+                  </label>
+                  <input
+                    id="ct-width"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="e.g. 12"
+                    value={customWidth}
+                    onChange={(e) => {
+                      const clean = sanitizeDecimalInput(e.target.value)
+                      if (clean !== null) setCustomWidth(clean)
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="ct-height">
+                    Height
+                  </label>
+                  <input
+                    id="ct-height"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="e.g. 18"
+                    value={customHeight}
+                    onChange={(e) => {
+                      const clean = sanitizeDecimalInput(e.target.value)
+                      if (clean !== null) setCustomHeight(clean)
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="ct-unit">
+                    Unit
+                  </label>
+                  <select
+                    id="ct-unit"
+                    value={customUnit}
+                    onChange={(e) =>
+                      setCustomUnit(e.target.value as DimensionUnit)
+                    }
+                  >
+                    <option value="ft">Feet (ft)</option>
+                    <option value="in">Inches (in)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="ct-pcs">
+                    Pieces / Box
+                  </label>
+                  <input
+                    id="ct-pcs"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="e.g. 6"
+                    value={customPieces}
+                    onChange={(e) => {
+                      if (/^\d*$/.test(e.target.value)) {
+                        setCustomPieces(e.target.value)
+                      }
+                    }}
+                  />
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ width: '100%' }}
+                    onClick={handleAddCustomTile}
+                  >
+                    Add Size
+                  </button>
+                </div>
+                {customError && (
+                  <div
+                    style={{
+                      gridColumn: '1 / -1',
+                      color: 'var(--danger)',
+                      fontSize: '0.82rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {customError}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="rooms-table-wrap">
+              <table className="rooms-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 34 }}>#</th>
+                    <th>Room Name</th>
+                    <th style={{ width: 210 }}>Tile Size</th>
+                    <th className="num" style={{ width: 115 }}>
+                      Length (ft)
+                    </th>
+                    <th className="num" style={{ width: 115 }}>
+                      Breadth (ft)
+                    </th>
+                    <th className="num" style={{ width: 115 }}>
+                      Area (sq.ft)
+                    </th>
+                    <th className="num" style={{ width: 120 }}>
+                      Exact Boxes
+                    </th>
+                    <th style={{ width: 42 }}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {summary.roomCalculations.map((rc, index) => (
+                    <tr key={rc.room.id}>
+                      <td className="room-num mono">{index + 1}</td>
+                      <td>
+                        <input
+                          type="text"
+                          aria-label={`Room ${index + 1} name`}
+                          placeholder={`Room ${index + 1}`}
+                          value={rc.room.name}
+                          onChange={(e) =>
+                            handleUpdateRoom(rc.room.id, {
+                              name: e.target.value,
+                            })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <select
+                          aria-label={`Room ${index + 1} tile size`}
+                          value={rc.room.tileId}
+                          onChange={(e) =>
+                            handleUpdateRoom(rc.room.id, {
+                              tileId: e.target.value,
+                            })
+                          }
+                        >
+                          {tiles.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.piecesPerBox} pcs/box)
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="num">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          className="mono"
+                          style={{ textAlign: 'right' }}
+                          aria-label={`Room ${index + 1} length in feet`}
+                          placeholder="0"
+                          value={rc.room.lengthFt}
+                          onChange={(e) =>
+                            handleUpdateRoom(
+                              rc.room.id,
+                              { lengthFt: e.target.value },
+                              'lengthFt',
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="num">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          className="mono"
+                          style={{ textAlign: 'right' }}
+                          aria-label={`Room ${index + 1} breadth in feet`}
+                          placeholder="0"
+                          value={rc.room.breadthFt}
+                          onChange={(e) =>
+                            handleUpdateRoom(
+                              rc.room.id,
+                              { breadthFt: e.target.value },
+                              'breadthFt',
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="num mono">
+                        {rc.isValid ? formatFraction(rc.areaSqFt, 2) : '—'}
+                      </td>
+                      <td className="num mono" style={{ fontWeight: 600 }}>
+                        {rc.isValid ? formatFraction(rc.exactBoxes, 2) : '—'}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn-icon"
+                          aria-label={`Remove ${rc.room.name || `Room ${index + 1}`}`}
+                          title="Remove room"
+                          onClick={() => handleRemoveRoom(rc.room.id)}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="quick-add-row">
+              <div className="quick-presets">
+                <span>Quick add:</span>
+                {ROOM_NAME_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="chip-btn"
+                    onClick={() => handleAddRoom(preset)}
+                  >
+                    + {preset}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => handleAddRoom('')}
+              >
+                <Plus size={16} />
+                Add Room
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Step 2: Calculated Boxes per Room, Rounding & Pricing */}
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">
+                <span className="step-pill">2</span>
+                Boxes &amp; Pricing
+              </h2>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Calculator size={16} color="var(--accent)" />
+              <span
+                style={{
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                  color: 'var(--ink-muted)',
+                }}
+              >
+                {summary.validRoomCount}{' '}
+                {summary.validRoomCount === 1 ? 'room' : 'rooms'}
+              </span>
+            </div>
+          </div>
+
+          {summary.sizeRows.length === 0 ? (
+            <div className="empty-state">
+              Enter Length and Breadth (in feet) for at least one room above to
+              see calculated boxes per room.
+            </div>
+          ) : (
+            <>
+              <div className="summary-table-wrap">
+                <table className="summary-table">
+                  <thead>
+                    <tr>
+                      <th>Room & Tile Size</th>
+                      <th className="num">Area</th>
+                      <th className="num">Exact Boxes</th>
+                      <th>Your Rounding Choice</th>
+                      <th className="num">Final Boxes</th>
+                      <th className="num">Price / Box (₹)</th>
+                      <th className="num">Amount (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summary.sizeRows.map((row) => {
+                      return (
+                        <tr key={row.id}>
+                          <td>
+                            <div className="size-name">{row.roomName}</div>
+                            <div className="size-sub">
+                              {row.tile.name} · {row.tile.piecesPerBox} pcs/box ·{' '}
+                              <span className="mono">
+                                {formatFraction(row.boxCoverageSqFt, 2)}
+                              </span>{' '}
+                              sq.ft./box
+                            </div>
+                            {row.tile.id === '1x1.5-ft' && (
+                              <div className="bath-area-hint">
+                                Single {row.room.lengthFt}×{row.room.breadthFt}{' '}
+                                ft surface ({formatFraction(row.totalAreaSqFt, 2)}{' '}
+                                sq.ft. = {row.finalBoxes}{' '}
+                                {row.finalBoxes === 1 ? 'box' : 'boxes'}). For
+                                full 4-wall bathroom lines, click{' '}
+                                <strong>Calculate Bathroom Concept</strong>{' '}
+                                below.
+                              </div>
+                            )}
+                            <label className="skirting-toggle-row">
+                              <span className="skirting-switch">
+                                <input
+                                  type="checkbox"
+                                  checked={row.includeSkirting}
+                                  onChange={(e) =>
+                                    handleToggleSkirting(
+                                      row.id,
+                                      e.target.checked,
+                                    )
+                                  }
+                                />
+                                <span className="skirting-slider" />
+                              </span>
+                              <span>+ Include 4&quot; Skirting</span>
+                            </label>
+                            {row.includeSkirting && (
+                              <div className="skirting-sub">
+                                Includes +
+                                <span className="mono">
+                                  {formatFraction(row.skirtingExactBoxes, 2)}
+                                </span>{' '}
+                                boxes (
+                                <span className="mono">
+                                  {formatFraction(row.skirtingTotalRft, 2)}
+                                </span>{' '}
+                                rft) for 4&quot; skirting
+                              </div>
+                            )}
+                          </td>
+                          <td className="num mono">
+                            {formatFraction(row.totalAreaSqFt, 2)} sq.ft.
+                          </td>
+                          <td className="num mono" style={{ fontWeight: 600 }}>
+                            {formatFraction(row.totalExactBoxes, 2)}
+                          </td>
+                          <td>
+                            {row.isExactInteger ? (
+                              <span className="exact-badge">
+                                Exact ({row.finalBoxes})
+                              </span>
+                            ) : (
+                              <div
+                                className="rounding-toggle"
+                                role="group"
+                                aria-label={`Rounding choice for ${row.roomName}`}
+                              >
+                                <button
+                                  type="button"
+                                  className={`rounding-btn ${
+                                    row.rounding === 'ceil' ? 'active-up' : ''
+                                  }`}
+                                  onClick={() =>
+                                    handleSetRounding(row.id, 'ceil')
+                                  }
+                                >
+                                  Round Up ({row.ceilBoxes})
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`rounding-btn ${
+                                    row.rounding === 'floor'
+                                      ? 'active-down'
+                                      : ''
+                                  }`}
+                                  onClick={() =>
+                                    handleSetRounding(row.id, 'floor')
+                                  }
+                                >
+                                  Round Down ({row.floorBoxes})
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                          <td className="num">
+                            <span className="final-boxes-pill mono">
+                              {row.finalBoxes}
+                            </span>
+                          </td>
+                          <td className="num">
+                            <div className="price-input-wrap">
+                              <span className="price-prefix">₹</span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                aria-label={`Price per box for ${row.roomName}`}
+                                placeholder="0"
+                                value={
+                                  billingByTile[row.id]?.pricePerBox ?? ''
+                                }
+                                onChange={(e) =>
+                                  handleSetPrice(row.id, e.target.value)
+                                }
+                              />
+                            </div>
+                          </td>
+                          <td
+                            className="num mono"
+                            style={{ fontWeight: 700, fontSize: '0.98rem' }}
+                          >
+                            {row.pricePerBox.gt(0)
+                              ? formatINRExactTwoDecimals(row.lineTotal)
+                              : '—'}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Grand Total Bar */}
+              <div className="grand-total-bar">
+                <div className="total-stats">
+                  <div className="stat-item">
+                    <span>Total Area</span>
+                    <strong className="mono">
+                      {formatFraction(summary.grandTotalAreaSqFt, 2)} sq.ft.
+                    </strong>
+                  </div>
+                  <div className="stat-item">
+                    <span>Total Exact Boxes</span>
+                    <strong className="mono">
+                      {formatFraction(summary.grandTotalExactBoxes, 2)}
+                    </strong>
+                  </div>
+                  <div className="stat-item">
+                    <span>Final Boxes</span>
+                    <strong className="mono">{summary.grandTotalBoxes}</strong>
+                  </div>
+                </div>
+
+                <div className="grand-amount">
+                  <span>Grand Total Estimate</span>
+                  <strong className="mono">
+                    {formatINRExactTwoDecimals(summary.grandTotalAmount)}
+                  </strong>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Bottom Action Bar */}
+        {summary.sizeRows.length > 0 && (
+          <div className="rooms-bottom-actions">
+            {targetBathRow && (
+              <div className="bath-flow-group">
+                {bathroomRows.length > 1 && (
+                  <select
+                    aria-label="Choose bathroom room for concept calculator"
+                    value={targetBathRow.id}
+                    onChange={(e) => setSelectedBathRoomId(e.target.value)}
+                    style={{ width: 'auto' }}
+                  >
+                    {bathroomRows.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.roomName} ({b.room.lengthFt}×{b.room.breadthFt} ft)
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-dark"
+                  onClick={handleSendToBathroomConcept}
+                >
+                  <Bath size={16} />
+                  Calculate Bathroom Concept ({targetBathRow.roomName} ·{' '}
+                  {targetBathRow.room.lengthFt}×{targetBathRow.room.breadthFt}{' '}
+                  ft)
+                  <ArrowRight size={16} />
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              className="btn btn-proceed"
+              onClick={handleProceedFromRooms}
+            >
+              Proceed to Billing
+              <ArrowRight size={16} />
+            </button>
+          </div>
+        )}
+          </div>
+        )}
+
+        <div style={{ display: activeTab === 'bathroom' ? 'block' : 'none' }}>
+          <BathroomConceptCalculator
+            linkedBathrooms={linkedBathrooms}
+            otherRoomsCount={otherRoomsCount}
+            selectionSignal={bathSelectionSignal}
+            onProceedToBilling={handleProceedFromBathroom}
+          />
+        </div>
+
+        {activeTab === 'billing' && (
+          <BillingTab
+            inventory={inventory}
+            lineItems={billItems}
+            onChangeLineItems={setBillItems}
+            header={billHeader}
+            onChangeHeader={setBillHeader}
+            nextInvoiceSerial={nextInvoiceSerial}
+            profitTiers={profitTiers}
+            onChangeProfitTiers={setProfitTiers}
+            savedBills={savedBills}
+            onConfirmBill={handleConfirmBill}
+            onDeleteSavedBill={handleDeleteSavedBill}
+            onRecordCreditPayment={handleRecordCreditPayment}
+            onMarkCreditReminded={handleMarkCreditReminded}
+            onResetBillDraft={handleResetBillDraft}
+            carryOverNote={carryOverNote}
+            todayDate={todayISO()}
+          />
+        )}
+
+        {activeTab === 'returns' && (
+          <ReturnsTab
+            inventory={inventory}
+            tileReturns={tileReturns}
+            todayDate={todayISO()}
+            onRecordReturn={handleRecordStandaloneReturn}
+            onDeleteReturn={handleDeleteStandaloneReturn}
+          />
+        )}
+
+        {activeTab === 'inventory' && (
+          <StockInventoryTab
+            inventory={inventory}
+            onChangeInventory={setInventory}
+          />
+        )}
+
+        {activeTab === 'expenses' && (
+          <ExpensesTab
+            employees={employees}
+            onChangeEmployees={setEmployees}
+            expenses={expenses}
+            onChangeExpenses={setExpenses}
+            bills={savedBills}
+            inventory={inventory}
+            tileReturns={tileReturns}
+            todayDate={todayISO()}
+          />
+        )}
+
+        {activeTab === 'summary' && (
+          <BillSummaryTab
+            bills={savedBills}
+            inventory={inventory}
+            employees={employees}
+            expenses={expenses}
+            tileReturns={tileReturns}
+            todayDate={todayISO()}
+            onRecordCreditPayment={handleRecordCreditPayment}
+            onMarkCreditReminded={handleMarkCreditReminded}
+          />
+        )}
+      </div>
+    </>
+  )
+}
