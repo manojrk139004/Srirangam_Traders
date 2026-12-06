@@ -251,6 +251,16 @@ function toNumericString(value: unknown): string | null {
   return typeof value === 'string' ? value.trim() : String(numeric)
 }
 
+function safeIsoDate(value: unknown, fallback: string): string {
+  if (typeof value === 'string' && value.trim()) {
+    const timestamp = Date.parse(value)
+    if (Number.isFinite(timestamp)) {
+      return new Date(timestamp).toISOString()
+    }
+  }
+  return fallback
+}
+
 function normalizeCreditPayment(
   raw: unknown,
   fallbackId: string,
@@ -258,18 +268,21 @@ function normalizeCreditPayment(
   if (!raw || typeof raw !== 'object') return null
   const cp = raw as Record<string, unknown>
   const amount = toNumericString(cp.amount)
-  if (!isIsoDateString(cp.date) || amount === null) return null
+  if (typeof cp.date !== 'string' || !cp.date.trim() || amount === null) {
+    return null
+  }
   if (cp.mode !== 'Cash' && cp.mode !== 'UPI') return null
+  const now = new Date().toISOString()
   return {
     id: isNonEmptyString(cp.id) ? cp.id : fallbackId,
-    date: cp.date,
+    date: cp.date.trim(),
     amount,
     mode: cp.mode,
     note: typeof cp.note === 'string' ? cp.note : undefined,
     createdAt:
       typeof cp.createdAt === 'string' && cp.createdAt.trim()
         ? cp.createdAt
-        : new Date(cp.date).toISOString(),
+        : safeIsoDate(cp.date, now),
   }
 }
 
@@ -288,7 +301,7 @@ function normalizeBillReturn(raw: unknown): BillReturnEntry | null {
     createdAt:
       typeof r.createdAt === 'string' && r.createdAt.trim()
         ? r.createdAt
-        : new Date(r.date).toISOString(),
+        : safeIsoDate(r.date, new Date().toISOString()),
   }
 }
 
@@ -326,7 +339,7 @@ function normalizeTileReturn(raw: unknown): TileReturnRecord | null {
     createdAt:
       typeof r.createdAt === 'string' && r.createdAt.trim()
         ? r.createdAt
-        : new Date(r.date).toISOString(),
+        : safeIsoDate(r.date, new Date().toISOString()),
   }
 }
 
@@ -1657,98 +1670,10 @@ export function validateFullShopBackup(data: unknown): FullShopBackup | null {
 
   const validBills: SavedBill[] = []
   for (const rawBill of rec.bills) {
-    if (!rawBill || typeof rawBill !== 'object') return null
-    const b = rawBill as Record<string, unknown>
-    if (
-      !isNonEmptyString(b.id) ||
-      typeof b.invoiceNumber !== 'string' ||
-      !isIsoDateString(b.date) ||
-      typeof b.grandTotal !== 'string' ||
-      !Array.isArray(b.items)
-    ) {
-      return null
+    const bill = normalizeSavedBill(rawBill)
+    if (bill) {
+      validBills.push(bill)
     }
-    const mode: PaymentMode =
-      b.paymentMode === 'UPI' || b.paymentMode === 'Credit / Balance'
-        ? b.paymentMode
-        : 'Cash'
-    const items: SavedBill['items'] = b.items
-      .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
-      .map((it) => ({
-        label: typeof it.label === 'string' ? it.label : 'Item',
-        tileSize: typeof it.tileSize === 'string' ? it.tileSize : '-',
-        tileDesignName:
-          typeof it.tileDesignName === 'string'
-            ? it.tileDesignName
-            : 'Tile',
-        boxes: Math.max(0, Math.floor(Number(it.boxes) || 0)),
-        ratePerBox:
-          typeof it.ratePerBox === 'string' || typeof it.ratePerBox === 'number'
-            ? String(it.ratePerBox)
-            : '0.00',
-        lineTotal:
-          typeof it.lineTotal === 'string' || typeof it.lineTotal === 'number'
-            ? String(it.lineTotal)
-            : '0.00',
-        inventoryItemId:
-          typeof it.inventoryItemId === 'string' ? it.inventoryItemId : null,
-      }))
-
-    validBills.push({
-      id: b.id,
-      invoiceNumber: b.invoiceNumber,
-      date: b.date,
-      customerName:
-        typeof b.customerName === 'string' && b.customerName.trim()
-          ? b.customerName
-          : 'Walk-in Customer',
-      customerPhone: typeof b.customerPhone === 'string' ? b.customerPhone : '',
-      villageSite: typeof b.villageSite === 'string' ? b.villageSite : '',
-      paymentMode: mode,
-      items,
-      totalBoxes: Math.max(
-        0,
-        Math.floor(
-          Number(b.totalBoxes) || items.reduce((s, x) => s + x.boxes, 0),
-        ),
-      ),
-      subtotalBeforeDiscount:
-        typeof b.subtotalBeforeDiscount === 'string'
-          ? b.subtotalBeforeDiscount
-          : undefined,
-      discountAmount:
-        typeof b.discountAmount === 'string' ? b.discountAmount : undefined,
-      grandTotal: b.grandTotal,
-      amountPaidInitial:
-        typeof b.amountPaidInitial === 'string'
-          ? b.amountPaidInitial
-          : undefined,
-      initialPaidMode:
-        b.initialPaidMode === 'UPI' ? 'UPI' : b.initialPaidMode === 'Cash' ? 'Cash' : undefined,
-      creditPayments: Array.isArray(b.creditPayments)
-        ? b.creditPayments
-            .map((cp, index) =>
-              normalizeCreditPayment(cp, `${b.id}-credit-${index}`),
-            )
-            .filter((cp): cp is CreditPaymentEntry => cp !== null)
-        : undefined,
-      lastReminderDate:
-        typeof b.lastReminderDate === 'string' ? b.lastReminderDate : undefined,
-      returns: Array.isArray(b.returns)
-        ? b.returns
-            .map((r) => normalizeBillReturn(r))
-            .filter((r): r is BillReturnEntry => r !== null)
-        : undefined,
-      totalFactoryCost:
-        typeof b.totalFactoryCost === 'string' ? b.totalFactoryCost : undefined,
-      netProfit: typeof b.netProfit === 'string' ? b.netProfit : undefined,
-      netProfitPct:
-        typeof b.netProfitPct === 'string' ? b.netProfitPct : undefined,
-      createdAt:
-        typeof b.createdAt === 'string'
-          ? b.createdAt
-          : `${b.date}T10:00:00.000Z`,
-    })
   }
 
   const rawSerial = Number(rec.nextInvoiceSerial)
