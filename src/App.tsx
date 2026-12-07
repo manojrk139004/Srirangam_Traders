@@ -87,9 +87,18 @@ import ReturnsTab from './components/ReturnsTab'
 import StockInventoryTab from './components/StockInventoryTab'
 import { isFirebaseConfigured } from './lib/firebase'
 import {
+  confirmBillTransaction,
+  deleteBillFromFirestore,
+  deleteReturnFromFirestore,
   loadSampleDataToFirestore,
+  logReturnTransaction,
   migrateLocalStorageToFirestoreOnce,
   subscribeShopData,
+  syncBillUpdateToFirestore,
+  syncEmployeesToFirestore,
+  syncExpensesToFirestore,
+  syncInventoryToFirestore,
+  syncProfitTiersToFirestore,
 } from './lib/firestoreSync'
 import {
   listenForegroundOwnerNotifications,
@@ -584,6 +593,14 @@ export default function App() {
     setSavedBills((prev) => [bill, ...prev])
     setNextInvoiceSerial((s) => s + 1)
     setCarryOverNote('')
+    if (isFirebaseConfigured) {
+      void confirmBillTransaction({ bill }).catch((err) => {
+        showBackupMsg(
+          'err',
+          `Cloud sync failed for Invoice ${bill.invoiceNumber}: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      })
+    }
   }
 
   function executeDeleteSavedBill(billId: string, restoreStock: boolean) {
@@ -592,6 +609,14 @@ export default function App() {
       setInventory((prev) => restoreInventoryFromBill(prev, target))
     }
     setSavedBills((prev) => prev.filter((b) => b.id !== billId))
+    if (isFirebaseConfigured) {
+      void deleteBillFromFirestore(billId, restoreStock, target).catch((err) => {
+        showBackupMsg(
+          'err',
+          `Failed to delete bill in cloud: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      })
+    }
   }
 
   function handleDeleteSavedBill(billId: string, restoreStock: boolean) {
@@ -641,6 +666,14 @@ export default function App() {
       ),
     )
     setTileReturns((prev) => [record, ...prev])
+    if (isFirebaseConfigured) {
+      void logReturnTransaction({ returnRecord: record }).catch((err) => {
+        showBackupMsg(
+          'err',
+          `Cloud sync failed for return: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      })
+    }
   }
 
   function handleDeleteStandaloneReturn(returnId: string) {
@@ -656,6 +689,14 @@ export default function App() {
       )
     }
     setTileReturns((prev) => prev.filter((r) => r.id !== returnId))
+    if (isFirebaseConfigured) {
+      void deleteReturnFromFirestore(returnId, target).catch((err) => {
+        showBackupMsg(
+          'err',
+          `Failed to delete return in cloud: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      })
+    }
   }
 
   function showBackupMsg(type: 'ok' | 'err', text: string) {
@@ -755,16 +796,94 @@ export default function App() {
     note?: string,
   ) {
     if (!isOwner) return
-    setSavedBills((prev) =>
-      applyCustomerCreditPayment(prev, personKey, amount, date, mode, note),
+    const nextBills = applyCustomerCreditPayment(
+      savedBills,
+      personKey,
+      amount,
+      date,
+      mode,
+      note,
     )
+    setSavedBills(nextBills)
+    if (isFirebaseConfigured) {
+      nextBills.forEach((b, idx) => {
+        if (b !== savedBills[idx]) {
+          void syncBillUpdateToFirestore(b)
+        }
+      })
+    }
   }
 
   function handleMarkCreditReminded(personKey: string, reminderDate: string) {
     if (!isOwner) return
-    setSavedBills((prev) =>
-      markCustomerCreditReminded(prev, personKey, reminderDate),
+    const nextBills = markCustomerCreditReminded(
+      savedBills,
+      personKey,
+      reminderDate,
     )
+    setSavedBills(nextBills)
+    if (isFirebaseConfigured) {
+      nextBills.forEach((b, idx) => {
+        if (b !== savedBills[idx]) {
+          void syncBillUpdateToFirestore(b)
+        }
+      })
+    }
+  }
+
+  function handleChangeInventory(
+    updater: InventoryItem[] | ((prev: InventoryItem[]) => InventoryItem[]),
+  ) {
+    setInventory((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      if (isFirebaseConfigured && isOwner) {
+        void syncInventoryToFirestore(prev, next).catch((err) => {
+          showBackupMsg(
+            'err',
+            `Stock cloud sync failed: ${err instanceof Error ? err.message : String(err)}`,
+          )
+        })
+      }
+      return next
+    })
+  }
+
+  function handleChangeExpenses(
+    updater: ExpenseEntry[] | ((prev: ExpenseEntry[]) => ExpenseEntry[]),
+  ) {
+    setExpenses((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      if (isFirebaseConfigured && isOwner) {
+        void syncExpensesToFirestore(prev, next)
+      }
+      return next
+    })
+  }
+
+  function handleChangeEmployees(
+    updater: EmployeeProfile[] | ((prev: EmployeeProfile[]) => EmployeeProfile[]),
+  ) {
+    setEmployees((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      if (isFirebaseConfigured && isOwner) {
+        void syncEmployeesToFirestore(prev, next)
+      }
+      return next
+    })
+  }
+
+  function handleChangeProfitTiers(
+    updater:
+      | ProfitThresholdTier[]
+      | ((prev: ProfitThresholdTier[]) => ProfitThresholdTier[]),
+  ) {
+    setProfitTiers((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      if (isFirebaseConfigured && isOwner) {
+        void syncProfitTiersToFirestore(next)
+      }
+      return next
+    })
   }
 
   function handleResetBillDraft() {
@@ -1650,7 +1769,7 @@ export default function App() {
             onChangeHeader={setBillHeader}
             nextInvoiceSerial={nextInvoiceSerial}
             profitTiers={profitTiers}
-            onChangeProfitTiers={setProfitTiers}
+            onChangeProfitTiers={handleChangeProfitTiers}
             savedBills={savedBills}
             onConfirmBill={handleConfirmBill}
             onDeleteSavedBill={handleDeleteSavedBill}
@@ -1678,7 +1797,7 @@ export default function App() {
         {activeTab === 'inventory' && (
           <StockInventoryTab
             inventory={inventory}
-            onChangeInventory={setInventory}
+            onChangeInventory={handleChangeInventory}
             savedBills={savedBills}
             isEmployeeMode={isEmployee}
           />
@@ -1687,9 +1806,9 @@ export default function App() {
         {isOwner && activeTab === 'expenses' && (
           <ExpensesTab
             employees={employees}
-            onChangeEmployees={setEmployees}
+            onChangeEmployees={handleChangeEmployees}
             expenses={expenses}
-            onChangeExpenses={setExpenses}
+            onChangeExpenses={handleChangeExpenses}
             bills={savedBills}
             inventory={inventory}
             tileReturns={tileReturns}

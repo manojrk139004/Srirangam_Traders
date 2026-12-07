@@ -1,6 +1,7 @@
 import Decimal from 'decimal.js'
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   limit,
@@ -10,12 +11,13 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  where,
   writeBatch,
   type DocumentData,
   type DocumentReference,
   type Unsubscribe,
 } from 'firebase/firestore'
-import { db, isFirebaseConfigured } from './firebase'
+import { auth, db, isFirebaseConfigured } from './firebase'
 import {
   BILLS_STORAGE_KEY,
   createDefaultProfitTiers,
@@ -79,6 +81,22 @@ export interface ShopSyncHandlers {
 
 const MIGRATION_LOCAL_FLAG = 'sri_rangam_traders_firestore_migrated_v1'
 
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v)
+      }
+    }
+    return out as T
+  }
+  return value
+}
+
 function mapPublicTileDoc(id: string, data: DocumentData): InventoryItem {
   const boxes =
     typeof data.boxesInStock === 'number'
@@ -128,29 +146,55 @@ export function subscribeShopData(
     ),
   )
 
-  // 2. Recent bills (bounded by limit(100))
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'bills'), orderBy('date', 'desc'), limit(100)),
-      (snap) => {
-        const bills = snap.docs.map((d) => ({ ...(d.data() as SavedBill), id: d.id }))
-        handlers.onBills?.(bills)
-      },
-      handleErr('bills'),
-    ),
-  )
+  const currentUid = auth?.currentUser?.uid ?? null
 
-  // 3. Recent returns (bounded by limit(100))
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'returns'), orderBy('date', 'desc'), limit(100)),
-      (snap) => {
-        const returns = snap.docs.map((d) => ({ ...(d.data() as TileReturnRecord), id: d.id }))
-        handlers.onReturns?.(returns)
-      },
-      handleErr('returns'),
-    ),
-  )
+  // 2. Recent bills (bounded by limit(100); employees only query their own bills per rules)
+  const billsQuery =
+    role === 'employee' && currentUid
+      ? query(
+          collection(db, 'bills'),
+          where('createdByUid', '==', currentUid),
+          orderBy('date', 'desc'),
+          limit(100),
+        )
+      : query(collection(db, 'bills'), orderBy('date', 'desc'), limit(100))
+
+  if (role === 'owner' || currentUid) {
+    unsubs.push(
+      onSnapshot(
+        billsQuery,
+        (snap) => {
+          const bills = snap.docs.map((d) => ({ ...(d.data() as SavedBill), id: d.id }))
+          handlers.onBills?.(bills)
+        },
+        handleErr('bills'),
+      ),
+    )
+  }
+
+  // 3. Recent returns (bounded by limit(100); employees only query their own returns per rules)
+  const returnsQuery =
+    role === 'employee' && currentUid
+      ? query(
+          collection(db, 'returns'),
+          where('createdByUid', '==', currentUid),
+          orderBy('date', 'desc'),
+          limit(100),
+        )
+      : query(collection(db, 'returns'), orderBy('date', 'desc'), limit(100))
+
+  if (role === 'owner' || currentUid) {
+    unsubs.push(
+      onSnapshot(
+        returnsQuery,
+        (snap) => {
+          const returns = snap.docs.map((d) => ({ ...(d.data() as TileReturnRecord), id: d.id }))
+          handlers.onReturns?.(returns)
+        },
+        handleErr('returns'),
+      ),
+    )
+  }
 
   // 4. Counters (invoice serial)
   unsubs.push(
@@ -474,7 +518,13 @@ export async function confirmBillTransaction(
         updatedAt: now,
       })
     }
-    tx.set(billRef, savedBill)
+    tx.set(
+      billRef,
+      stripUndefined({
+        ...savedBill,
+        createdByUid: auth?.currentUser?.uid ?? null,
+      }),
+    )
 
     return savedBill
   })
@@ -584,9 +634,15 @@ export async function logReturnTransaction(
       })
     }
     if (billRef && updatedBillData) {
-      tx.set(billRef, updatedBillData)
+      tx.set(billRef, stripUndefined(updatedBillData))
     }
-    tx.set(returnRef, savedReturn)
+    tx.set(
+      returnRef,
+      stripUndefined({
+        ...savedReturn,
+        createdByUid: auth?.currentUser?.uid ?? null,
+      }),
+    )
 
     return savedReturn
   })
@@ -677,7 +733,7 @@ export async function logCreditPaymentTransaction(
       )
     }
 
-    tx.set(billRef, updatedBill)
+    tx.set(billRef, stripUndefined(updatedBill))
     return { bill: updatedBill, advanceAdded: overpayment.toFixed(2) }
   })
 }
@@ -892,4 +948,173 @@ export async function loadSampleDataToFirestore(): Promise<InventoryItem[]> {
   }
   await batch.commit()
   return sample
+}
+
+export async function syncInventoryToFirestore(
+  prevItems: InventoryItem[],
+  nextItems: InventoryItem[],
+): Promise<void> {
+  if (!isFirebaseConfigured || !db) return
+  const firestore = db
+  const batch = writeBatch(firestore)
+  const nextIds = new Set(nextItems.map((i) => i.id))
+
+  for (const item of nextItems) {
+    batch.set(
+      doc(firestore, 'tiles_public', item.id),
+      stripUndefined({
+        id: item.id,
+        name: item.name,
+        size: item.size,
+        category: item.category,
+        boxesInStock: item.boxes,
+        boxes: item.boxes,
+        defaultRate: item.defaultRate,
+        updatedAt: item.updatedAt,
+        addedAt: item.addedAt,
+      }),
+      { merge: true },
+    )
+    batch.set(
+      doc(firestore, 'tiles_pricing', item.id),
+      stripUndefined({
+        id: item.id,
+        factoryRate: item.factoryRate ?? '',
+        defaultRate: item.defaultRate,
+        updatedAt: item.updatedAt,
+      }),
+      { merge: true },
+    )
+  }
+
+  for (const oldItem of prevItems) {
+    if (!nextIds.has(oldItem.id)) {
+      batch.delete(doc(firestore, 'tiles_public', oldItem.id))
+      batch.delete(doc(firestore, 'tiles_pricing', oldItem.id))
+    }
+  }
+
+  await batch.commit()
+}
+
+export async function syncExpensesToFirestore(
+  prevExpenses: ExpenseEntry[],
+  nextExpenses: ExpenseEntry[],
+): Promise<void> {
+  if (!isFirebaseConfigured || !db) return
+  const firestore = db
+  const batch = writeBatch(firestore)
+  const nextIds = new Set(nextExpenses.map((e) => e.id))
+
+  for (const exp of nextExpenses) {
+    batch.set(doc(firestore, 'expenses', exp.id), stripUndefined(exp), { merge: true })
+  }
+  for (const oldExp of prevExpenses) {
+    if (!nextIds.has(oldExp.id)) {
+      batch.delete(doc(firestore, 'expenses', oldExp.id))
+    }
+  }
+  await batch.commit()
+}
+
+export async function syncEmployeesToFirestore(
+  prevEmployees: EmployeeProfile[],
+  nextEmployees: EmployeeProfile[],
+): Promise<void> {
+  if (!isFirebaseConfigured || !db) return
+  const firestore = db
+  const batch = writeBatch(firestore)
+  const nextIds = new Set(nextEmployees.map((e) => e.id))
+
+  for (const emp of nextEmployees) {
+    batch.set(doc(firestore, 'employees', emp.id), stripUndefined(emp), { merge: true })
+  }
+  for (const oldEmp of prevEmployees) {
+    if (!nextIds.has(oldEmp.id)) {
+      batch.delete(doc(firestore, 'employees', oldEmp.id))
+    }
+  }
+  await batch.commit()
+}
+
+export async function syncProfitTiersToFirestore(
+  profitTiers: ProfitThresholdTier[],
+): Promise<void> {
+  if (!isFirebaseConfigured || !db) return
+  await setDoc(
+    doc(db, 'settings', 'shop'),
+    stripUndefined({
+      profitTiers,
+      updatedAt: new Date().toISOString(),
+    }),
+    { merge: true },
+  )
+}
+
+export async function syncBillUpdateToFirestore(bill: SavedBill): Promise<void> {
+  if (!isFirebaseConfigured || !db) return
+  await setDoc(doc(db, 'bills', bill.id), stripUndefined(bill), { merge: true })
+}
+
+export async function deleteBillFromFirestore(
+  billId: string,
+  restoreStock: boolean,
+  targetBill?: SavedBill,
+): Promise<void> {
+  if (!isFirebaseConfigured || !db) return
+  const firestore = db
+  if (restoreStock && targetBill) {
+    await runTransaction(firestore, async (tx) => {
+      const billRef = doc(firestore, 'bills', billId)
+      const now = new Date().toISOString()
+      const restoreMap = new Map<string, number>()
+      for (const line of targetBill.items) {
+        if (!line.inventoryItemId) continue
+        const sold = line.soldBoxes ?? line.boxes
+        const returned = line.returnedBoxes ?? 0
+        const net = Math.max(0, sold - returned)
+        if (net > 0) {
+          restoreMap.set(line.inventoryItemId, (restoreMap.get(line.inventoryItemId) ?? 0) + net)
+        }
+      }
+      const tileSnaps: Array<{ ref: DocumentReference<DocumentData>; nextBoxes: number }> = []
+      for (const [itemId, qty] of restoreMap.entries()) {
+        const ref = doc(firestore, 'tiles_public', itemId)
+        const snap = await tx.get(ref)
+        if (snap.exists()) {
+          const cur = Number(snap.data().boxesInStock ?? snap.data().boxes ?? 0)
+          tileSnaps.push({ ref, nextBoxes: cur + qty })
+        }
+      }
+      for (const upd of tileSnaps) {
+        tx.update(upd.ref, { boxesInStock: upd.nextBoxes, boxes: upd.nextBoxes, updatedAt: now })
+      }
+      tx.delete(billRef)
+    })
+  } else {
+    await deleteDoc(doc(firestore, 'bills', billId))
+  }
+}
+
+export async function deleteReturnFromFirestore(
+  returnId: string,
+  targetReturn?: TileReturnRecord,
+): Promise<void> {
+  if (!isFirebaseConfigured || !db) return
+  const firestore = db
+  if (targetReturn?.inventoryItemId && targetReturn.boxesReturned > 0) {
+    await runTransaction(firestore, async (tx) => {
+      const retRef = doc(firestore, 'returns', returnId)
+      const tileRef = doc(firestore, 'tiles_public', targetReturn.inventoryItemId!)
+      const tileSnap = await tx.get(tileRef)
+      if (tileSnap.exists()) {
+        const cur = Number(tileSnap.data().boxesInStock ?? tileSnap.data().boxes ?? 0)
+        const next = Math.max(0, cur - Math.floor(targetReturn.boxesReturned))
+        tx.update(tileRef, { boxesInStock: next, boxes: next, updatedAt: new Date().toISOString() })
+      }
+      tx.delete(retRef)
+    })
+  } else {
+    await deleteDoc(doc(firestore, 'returns', returnId))
+  }
 }
