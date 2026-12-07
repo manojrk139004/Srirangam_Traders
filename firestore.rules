@@ -60,16 +60,18 @@ service cloud.firestore {
       );
     }
 
-    // Bills: employee can only read bills they created; anyone signed-in can create; only owner can update/delete
+    // Bills: employee can only read bills they created (or check non-existent doc before create); only owner can update/delete
     match /bills/{billId} {
-      allow read: if isOwner() || (isEmployee() && resource.data.createdByUid == request.auth.uid);
+      allow get: if isOwner() || (isEmployee() && (resource == null || resource.data.createdByUid == request.auth.uid));
+      allow list: if isOwner() || (isEmployee() && resource.data.createdByUid == request.auth.uid);
       allow create: if isSignedIn();
       allow update, delete: if isOwner();
     }
 
-    // Returns: employee can only read returns they created; anyone signed-in can create; only owner can update/delete
+    // Returns: employee can only read returns they created (or check non-existent doc before create); only owner can update/delete
     match /returns/{returnId} {
-      allow read: if isOwner() || (isEmployee() && resource.data.createdByUid == request.auth.uid);
+      allow get: if isOwner() || (isEmployee() && (resource == null || resource.data.createdByUid == request.auth.uid));
+      allow list: if isOwner() || (isEmployee() && resource.data.createdByUid == request.auth.uid);
       allow create: if isSignedIn();
       allow update, delete: if isOwner();
     }
