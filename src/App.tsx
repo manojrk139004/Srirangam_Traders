@@ -152,6 +152,7 @@ const ROOM_NAME_PRESETS = [
 
 const EMPLOYEE_ALLOWED_TABS: readonly AppTabId[] = [
   'rooms',
+  'bathroom',
   'billing',
   'drafts',
   'returns',
@@ -1386,16 +1387,14 @@ export default function App() {
             <Layers size={16} />
             Estimate
           </button>
-          {isOwner && (
-            <button
-              type="button"
-              className={`mode-tab ${activeTab === 'bathroom' ? 'active' : ''}`}
-              onClick={() => setActiveTab('bathroom')}
-            >
-              <Bath size={16} />
-              Bathroom
-            </button>
-          )}
+          <button
+            type="button"
+            className={`mode-tab ${activeTab === 'bathroom' ? 'active' : ''}`}
+            onClick={() => setActiveTab('bathroom')}
+          >
+            <Bath size={16} />
+            Bathroom
+          </button>
           <button
             type="button"
             className={`mode-tab ${activeTab === 'billing' ? 'active' : ''}`}
@@ -2058,16 +2057,14 @@ export default function App() {
           </div>
         )}
 
-        {isOwner && (
-          <div style={{ display: activeTab === 'bathroom' ? 'block' : 'none' }}>
-            <BathroomConceptCalculator
-              linkedBathrooms={linkedBathrooms}
-              otherRoomsCount={otherRoomsCount}
-              selectionSignal={bathSelectionSignal}
-              onProceedToBilling={handleProceedFromBathroom}
-            />
-          </div>
-        )}
+        <div style={{ display: activeTab === 'bathroom' ? 'block' : 'none' }}>
+          <BathroomConceptCalculator
+            linkedBathrooms={linkedBathrooms}
+            otherRoomsCount={otherRoomsCount}
+            selectionSignal={bathSelectionSignal}
+            onProceedToBilling={handleProceedFromBathroom}
+          />
+        </div>
 
         {activeTab === 'billing' && (
           <BillingTab

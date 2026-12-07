@@ -393,8 +393,8 @@ function DraftDetailBody({
                         </span>
                       </div>
                       <div className="draft-estimator-room-boxes mono">
-                        {room.finalBoxes} boxes
-                        <small>exact {room.exactBoxes.toFixed(2)}</small>
+                        <span>{room.finalBoxes} boxes</span>
+                        <small> (exact {room.exactBoxes.toFixed(2)})</small>
                       </div>
                     </div>
                   ))}

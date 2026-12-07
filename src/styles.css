@@ -3989,6 +3989,21 @@ body {
   color: var(--ink-muted);
 }
 
+.draft-estimator-room-boxes {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.draft-estimator-room-boxes small {
+  font-weight: 500;
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
 .draft-btn-reject {
   color: var(--danger) !important;
   border-color: #fecaca !important;
