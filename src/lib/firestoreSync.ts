@@ -148,13 +148,12 @@ export function subscribeShopData(
 
   const currentUid = auth?.currentUser?.uid ?? null
 
-  // 2. Recent bills (bounded by limit(100); employees only query their own bills per rules)
+  // 2. Recent bills (bounded by limit(100); employees only query their own bills without composite index)
   const billsQuery =
     role === 'employee' && currentUid
       ? query(
           collection(db, 'bills'),
           where('createdByUid', '==', currentUid),
-          orderBy('date', 'desc'),
           limit(100),
         )
       : query(collection(db, 'bills'), orderBy('date', 'desc'), limit(100))
@@ -164,7 +163,9 @@ export function subscribeShopData(
       onSnapshot(
         billsQuery,
         (snap) => {
-          const bills = snap.docs.map((d) => ({ ...(d.data() as SavedBill), id: d.id }))
+          const bills = snap.docs
+            .map((d) => ({ ...(d.data() as SavedBill), id: d.id }))
+            .sort((a, b) => b.date.localeCompare(a.date))
           handlers.onBills?.(bills)
         },
         handleErr('bills'),
@@ -172,13 +173,12 @@ export function subscribeShopData(
     )
   }
 
-  // 3. Recent returns (bounded by limit(100); employees only query their own returns per rules)
+  // 3. Recent returns (bounded by limit(100); employees only query their own returns without composite index)
   const returnsQuery =
     role === 'employee' && currentUid
       ? query(
           collection(db, 'returns'),
           where('createdByUid', '==', currentUid),
-          orderBy('date', 'desc'),
           limit(100),
         )
       : query(collection(db, 'returns'), orderBy('date', 'desc'), limit(100))
@@ -188,7 +188,9 @@ export function subscribeShopData(
       onSnapshot(
         returnsQuery,
         (snap) => {
-          const returns = snap.docs.map((d) => ({ ...(d.data() as TileReturnRecord), id: d.id }))
+          const returns = snap.docs
+            .map((d) => ({ ...(d.data() as TileReturnRecord), id: d.id }))
+            .sort((a, b) => b.date.localeCompare(a.date))
           handlers.onReturns?.(returns)
         },
         handleErr('returns'),

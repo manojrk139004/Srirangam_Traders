@@ -266,6 +266,9 @@ export default function App() {
           setProfitTiers(settings.profitTiers)
         }
       },
+      onError: (scope, err) => {
+        showBackupMsg('err', `Cloud sync error (${scope}): ${err.message}`)
+      },
     })
 
     return () => unsub()

@@ -52,7 +52,7 @@ service cloud.firestore {
       allow create, delete: if isOwner();
       allow update: if isOwner() || (
         isEmployee() &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['boxesInStock', 'updatedAt'])
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['boxesInStock', 'boxes', 'updatedAt'])
       );
     }
 
