@@ -301,7 +301,7 @@ export default function BillingTab({
   const attachedEstimatorData = estimatorData ?? editingDraft?.estimatorData ?? null
   const isLockedForEmployee = isEmployeeMode && approvalEval.requiresOwnerApproval
 
-  const isCreditMode = !isEmployeeMode && header.paymentMode === 'Credit / Balance'
+  const isCreditMode = header.paymentMode === 'Credit / Balance'
   const rawPayingNowDec = parseNonNegativeDecimal(creditPayingNow)
   const payingNowExceedsTotal =
     isCreditMode && rawPayingNowDec.gt(profitEval.finalTotal)
@@ -339,7 +339,6 @@ export default function BillingTab({
     (line) => !line.inventoryItemId && !nonStockLineIds[line.id],
   )
   const hasValidTotal =
-    isEmployeeMode ||
     profitEval.finalTotal.gt(0) ||
     isFreeSampleOrWarranty
   const hasBlockedOverpayment =
@@ -939,32 +938,30 @@ export default function BillingTab({
                   }
                 />
               </div>
-              {!isEmployeeMode && (
-                <div>
-                  <label className="field-label" htmlFor="bill-payment">
-                    Payment Mode
-                  </label>
-                  <select
-                    id="bill-payment"
-                    value={header.paymentMode}
-                    onChange={(e) => {
-                      const nextMode = e.target.value as PaymentMode
-                      if (nextMode !== 'Credit / Balance') {
-                        setCreditPayingNow('')
-                        setRecordExcessAsAdvance(false)
-                      }
-                      onChangeHeader({
-                        ...header,
-                        paymentMode: nextMode,
-                      })
-                    }}
-                  >
-                    <option value="Cash">Cash</option>
-                    <option value="UPI">UPI</option>
-                    <option value="Credit / Balance">Credit / Balance</option>
-                  </select>
-                </div>
-              )}
+              <div>
+                <label className="field-label" htmlFor="bill-payment">
+                  Payment Mode
+                </label>
+                <select
+                  id="bill-payment"
+                  value={header.paymentMode}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as PaymentMode
+                    if (nextMode !== 'Credit / Balance') {
+                      setCreditPayingNow('')
+                      setRecordExcessAsAdvance(false)
+                    }
+                    onChangeHeader({
+                      ...header,
+                      paymentMode: nextMode,
+                    })
+                  }}
+                >
+                  <option value="Cash">Cash</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Credit / Balance">Credit / Balance</option>
+                </select>
+              </div>
             </div>
 
             {isCreditMode && (
@@ -1144,16 +1141,12 @@ export default function BillingTab({
                       <th className="num" style={{ width: 95 }}>
                         Boxes
                       </th>
-                      {!isEmployeeMode && (
-                        <>
-                          <th className="num" style={{ width: 130 }}>
-                            Rate / Box (₹)
-                          </th>
-                          <th className="num" style={{ width: 130 }}>
-                            Amount (₹)
-                          </th>
-                        </>
-                      )}
+                      <th className="num" style={{ width: 130 }}>
+                        Rate / Box (₹)
+                      </th>
+                      <th className="num" style={{ width: 130 }}>
+                        Amount (₹)
+                      </th>
                       <th style={{ width: 42 }}></th>
                     </tr>
                   </thead>
@@ -1294,7 +1287,7 @@ export default function BillingTab({
                                       </span>
                                       <span className="opt-meta mono">
                                         {tile.size}
-                                        {!isEmployeeMode && tile.defaultRate
+                                        {tile.defaultRate
                                           ? ` · ₹${tile.defaultRate}`
                                           : ''}
                                       </span>
@@ -1384,90 +1377,86 @@ export default function BillingTab({
                               }}
                             />
                           </td>
-                          {!isEmployeeMode && (
-                            <>
-                              <td className="num mobile-stack-cell" data-label="Rate / Box (₹)">
-                                <div className="price-input-wrap">
-                                  <span className="price-prefix">₹</span>
-                                  <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    aria-label={`Rate per box for ${line.label}`}
-                                    placeholder="0"
-                                    value={line.ratePerBox}
-                                    onChange={(e) => {
-                                      const clean = sanitizeDecimal(
-                                        e.target.value,
-                                      )
-                                      if (clean === null) return
-                                      onChangeLineItems(
-                                        lineItems.map((l) =>
-                                          l.id === line.id
-                                            ? { ...l, ratePerBox: clean }
-                                            : l,
-                                        ),
-                                      )
-                                    }}
-                                    onBlur={() => {
-                                      const normalized = normalizeDecimalOnBlur(
-                                        line.ratePerBox,
-                                      )
-                                      if (normalized !== line.ratePerBox) {
-                                        onChangeLineItems(
-                                          lineItems.map((l) =>
-                                            l.id === line.id
-                                              ? { ...l, ratePerBox: normalized }
-                                              : l,
-                                          ),
-                                        )
-                                      }
-                                    }}
-                                  />
-                                </div>
-                                {(() => {
-                                  const lp = profitEval.lineEvaluations[line.id]
-                                  if (!lp || !lp.hasFactoryCost) return null
-                                  const pctStr =
-                                    lp.netProfitPct !== null
-                                      ? `${lp.netProfitPct.toFixed(1)}%`
-                                      : '—'
-                                  return (
-                                    <div className="row-margin-slot">
-                                      {profitEval.hasOverride && (
-                                        <div className="eff-rate-hint mono">
-                                          Eff: ₹{lp.effectiveRate.toFixed(0)}/box
-                                        </div>
-                                      )}
-                                      {lp.isLoss ? (
-                                        <span className="stock-badge out">
-                                          LOSS: Below factory (₹
-                                          {lp.factoryRate.toFixed(0)}) · {pctStr}
-                                        </span>
-                                      ) : lp.isBelowThreshold ? (
-                                        <span className="stock-badge warn">
-                                          Low Margin: {pctStr} (&lt;{' '}
-                                          {profitEval.thresholdPct}%)
-                                        </span>
-                                      ) : (
-                                        <span className="stock-badge ok">
-                                          Net: {pctStr}
-                                        </span>
-                                      )}
-                                    </div>
+                          <td className="num mobile-stack-cell" data-label="Rate / Box (₹)">
+                            <div className="price-input-wrap">
+                              <span className="price-prefix">₹</span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                aria-label={`Rate per box for ${line.label}`}
+                                placeholder="0"
+                                value={line.ratePerBox}
+                                onChange={(e) => {
+                                  const clean = sanitizeDecimal(
+                                    e.target.value,
                                   )
-                                })()}
-                              </td>
-                              <td
-                                className="num mono"
-                                data-label="Amount (₹)"
-                                style={{ fontWeight: 700, fontSize: '0.96rem' }}
-                              >
-                                {lineAmount.gt(0)
-                                  ? formatINRExactTwoDecimals(lineAmount)
-                                  : '—'}
-                              </td>
-                            </>
-                          )}
+                                  if (clean === null) return
+                                  onChangeLineItems(
+                                    lineItems.map((l) =>
+                                      l.id === line.id
+                                        ? { ...l, ratePerBox: clean }
+                                        : l,
+                                    ),
+                                  )
+                                }}
+                                onBlur={() => {
+                                  const normalized = normalizeDecimalOnBlur(
+                                    line.ratePerBox,
+                                  )
+                                  if (normalized !== line.ratePerBox) {
+                                    onChangeLineItems(
+                                      lineItems.map((l) =>
+                                        l.id === line.id
+                                          ? { ...l, ratePerBox: normalized }
+                                          : l,
+                                      ),
+                                    )
+                                  }
+                                }}
+                              />
+                            </div>
+                            {!isEmployeeMode && (() => {
+                              const lp = profitEval.lineEvaluations[line.id]
+                              if (!lp || !lp.hasFactoryCost) return null
+                              const pctStr =
+                                lp.netProfitPct !== null
+                                  ? `${lp.netProfitPct.toFixed(1)}%`
+                                  : '—'
+                              return (
+                                <div className="row-margin-slot">
+                                  {profitEval.hasOverride && (
+                                    <div className="eff-rate-hint mono">
+                                      Eff: ₹{lp.effectiveRate.toFixed(0)}/box
+                                    </div>
+                                  )}
+                                  {lp.isLoss ? (
+                                    <span className="stock-badge out">
+                                      LOSS: Below factory (₹
+                                      {lp.factoryRate.toFixed(0)}) · {pctStr}
+                                    </span>
+                                  ) : lp.isBelowThreshold ? (
+                                    <span className="stock-badge warn">
+                                      Low Margin: {pctStr} (&lt;{' '}
+                                      {profitEval.thresholdPct}%)
+                                    </span>
+                                  ) : (
+                                    <span className="stock-badge ok">
+                                      Net: {pctStr}
+                                    </span>
+                                  )}
+                                </div>
+                              )
+                            })()}
+                          </td>
+                          <td
+                            className="num mono"
+                            data-label="Amount (₹)"
+                            style={{ fontWeight: 700, fontSize: '0.96rem' }}
+                          >
+                            {lineAmount.gt(0)
+                              ? formatINRExactTwoDecimals(lineAmount)
+                              : '—'}
+                          </td>
                           <td data-label="Remove">
                             <button
                               type="button"
@@ -1532,64 +1521,59 @@ export default function BillingTab({
                     <span>Total Boxes</span>
                     <strong className="mono">{totalBoxes}</strong>
                   </div>
-                  {!isEmployeeMode && (
+                  <div className="stat-item">
+                    <span>Calculated Subtotal</span>
+                    <strong className="mono">
+                      {formatINRExactTwoDecimals(
+                        profitEval.calculatedSubtotal,
+                      )}
+                    </strong>
+                  </div>
+                  {!isEmployeeMode && profitEval.costedItemCount > 0 && (
+                    <div className="stat-item">
+                      <span>
+                        Net Profit (Target ≥ {profitEval.thresholdPct}%)
+                      </span>
+                      <strong
+                        className="mono"
+                        style={{
+                          color: profitEval.isBillLoss
+                            ? 'var(--danger)'
+                            : profitEval.isBillBelowThreshold
+                              ? 'var(--accent-hover)'
+                              : 'var(--emerald)',
+                        }}
+                      >
+                        {formatINRExactTwoDecimals(profitEval.totalNetProfit)} (
+                        {profitEval.billNetProfitPct?.toFixed(1)}%)
+                      </strong>
+                    </div>
+                  )}
+                  {isCreditMode && (
                     <>
                       <div className="stat-item">
-                        <span>Calculated Subtotal</span>
-                        <strong className="mono">
-                          {formatINRExactTwoDecimals(
-                            profitEval.calculatedSubtotal,
-                          )}
+                        <span>Paying Now</span>
+                        <strong
+                          className="mono"
+                          style={{ color: 'var(--emerald)' }}
+                        >
+                          {formatINRExactTwoDecimals(creditPaidNowDec)}
                         </strong>
                       </div>
-                      {profitEval.costedItemCount > 0 && (
-                        <div className="stat-item">
-                          <span>
-                            Net Profit (Target ≥ {profitEval.thresholdPct}%)
-                          </span>
-                          <strong
-                            className="mono"
-                            style={{
-                              color: profitEval.isBillLoss
-                                ? 'var(--danger)'
-                                : profitEval.isBillBelowThreshold
-                                  ? 'var(--accent-hover)'
-                                  : 'var(--emerald)',
-                            }}
-                          >
-                            {formatINRExactTwoDecimals(profitEval.totalNetProfit)} (
-                            {profitEval.billNetProfitPct?.toFixed(1)}%)
-                          </strong>
-                        </div>
-                      )}
-                      {isCreditMode && (
-                        <>
-                          <div className="stat-item">
-                            <span>Paying Now</span>
-                            <strong
-                              className="mono"
-                              style={{ color: 'var(--emerald)' }}
-                            >
-                              {formatINRExactTwoDecimals(creditPaidNowDec)}
-                            </strong>
-                          </div>
-                          <div className="stat-item">
-                            <span>Pending Balance</span>
-                            <strong
-                              className="mono"
-                              style={{ color: 'var(--danger)' }}
-                            >
-                              {formatINRExactTwoDecimals(creditPendingDec)}
-                            </strong>
-                          </div>
-                        </>
-                      )}
+                      <div className="stat-item">
+                        <span>Pending Balance</span>
+                        <strong
+                          className="mono"
+                          style={{ color: 'var(--danger)' }}
+                        >
+                          {formatINRExactTwoDecimals(creditPendingDec)}
+                        </strong>
+                      </div>
                     </>
                   )}
                 </div>
 
-                {!isEmployeeMode && (
-                  <div className="bargain-total-box">
+                <div className="bargain-total-box">
                     <div>
                       <label
                         className="field-label"
@@ -1663,7 +1647,6 @@ export default function BillingTab({
                       </strong>
                     </div>
                   </div>
-                )}
               </div>
             </>
           )}
@@ -1790,9 +1773,9 @@ export default function BillingTab({
                     <th>Invoice #</th>
                     <th>Date</th>
                     <th>Customer & Village</th>
-                    {!isEmployeeMode && <th>Payment</th>}
+                    <th>Payment</th>
                     <th className="num">Boxes</th>
-                    {!isEmployeeMode && <th className="num">Grand Total</th>}
+                    <th className="num">Grand Total</th>
                     <th className="num">Actions</th>
                   </tr>
                 </thead>
@@ -1824,38 +1807,34 @@ export default function BillingTab({
                               .join(' · ') || 'Counter Sale'}
                           </div>
                         </td>
-                        {!isEmployeeMode && (
-                          <td data-label="Payment">
-                            <span className="cat-pill">{bill.paymentMode}</span>
-                            {creditSt.isCreditBill && (
-                              <div
-                                className="mono"
-                                style={{
-                                  fontSize: '0.74rem',
-                                  marginTop: 3,
-                                  fontWeight: 700,
-                                  color: creditSt.isSettled
-                                    ? 'var(--emerald)'
-                                    : 'var(--danger)',
-                                }}
-                              >
-                                {creditSt.isSettled
-                                  ? 'Settled ✓'
-                                  : `Pending: ${formatINRExactTwoDecimals(creditSt.pending)}`}
-                              </div>
-                            )}
-                          </td>
-                        )}
+                        <td data-label="Payment">
+                          <span className="cat-pill">{bill.paymentMode}</span>
+                          {creditSt.isCreditBill && (
+                            <div
+                              className="mono"
+                              style={{
+                                fontSize: '0.74rem',
+                                marginTop: 3,
+                                fontWeight: 700,
+                                color: creditSt.isSettled
+                                  ? 'var(--emerald)'
+                                  : 'var(--danger)',
+                              }}
+                            >
+                              {creditSt.isSettled
+                                ? 'Settled ✓'
+                                : `Pending: ${formatINRExactTwoDecimals(creditSt.pending)}`}
+                            </div>
+                          )}
+                        </td>
                         <td className="num mono" data-label="Boxes" style={{ fontWeight: 700 }}>
                           {bill.totalBoxes}
                         </td>
-                        {!isEmployeeMode && (
-                          <td className="num mono" data-label="Grand Total" style={{ fontWeight: 700 }}>
-                            {formatINRExactTwoDecimals(
-                              parseNonNegativeDecimal(bill.grandTotal),
-                            )}
-                          </td>
-                        )}
+                        <td className="num mono" data-label="Grand Total" style={{ fontWeight: 700 }}>
+                          {formatINRExactTwoDecimals(
+                            parseNonNegativeDecimal(bill.grandTotal),
+                          )}
+                        </td>
                         <td className="num" data-label="Actions">
                           <div className="inv-row-actions">
                             {!isEmployeeMode && creditSt.isCreditBill && (

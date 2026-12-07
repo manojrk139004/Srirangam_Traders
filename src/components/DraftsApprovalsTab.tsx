@@ -135,14 +135,12 @@ function DraftSummaryHeader({
         </div>
 
         <div className="draft-card-right-group">
-          {!isEmployeeMode && (
-            <span className="draft-card-total mono">
-              ₹
-              {formatINRExactTwoDecimals(
-                parseNonNegativeDecimal(draft.finalTotal),
-              )}
-            </span>
-          )}
+          <span className="draft-card-total mono">
+            ₹
+            {formatINRExactTwoDecimals(
+              parseNonNegativeDecimal(draft.finalTotal),
+            )}
+          </span>
           {showChevron &&
             (isExpanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />)}
         </div>
