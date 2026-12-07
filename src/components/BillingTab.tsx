@@ -9,11 +9,22 @@ import {
   Printer,
   Receipt,
   RotateCcw,
+  Ruler,
+  Save,
+  Send,
+  ShieldAlert,
   SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react'
 import CreditLedgerSection, { type CustomerMasterRecord } from './CreditLedgerSection'
+import {
+  type ApprovalRules,
+  DEFAULT_APPROVAL_RULES,
+  type DraftBillRecord,
+  type EstimatorSnapshotData,
+  evaluateDraftApprovalRequirements,
+} from '../lib/approvalWorkflow'
 import {
   applyBillBoxReturn,
   type BillLineItem,
@@ -98,6 +109,22 @@ interface BillingTabProps {
     updates: { name?: string; phone?: string; villageSite?: string },
   ) => void
   customerAdvances?: Record<string, string>
+  approvalRules?: ApprovalRules
+  estimatorData?: EstimatorSnapshotData | null
+  editingDraft?: DraftBillRecord | null
+  onSaveDraftBill?: (draftInput: {
+    items: BillLineItem[]
+    header: BillingHeader
+    amountPaidInitial: string
+    bargainTotal: string
+    freeSampleWarranty: boolean
+    subtotal: string
+    finalTotal: string
+    totalBoxes: number
+    estimatorData: EstimatorSnapshotData | null
+    existingDraftId?: string
+  }) => Promise<void> | void
+  onClearEditingDraft?: () => void
 }
 
 function sanitizeDecimal(value: string): string | null {
@@ -154,6 +181,11 @@ export default function BillingTab({
   customers,
   onUpdateCustomer,
   customerAdvances,
+  approvalRules,
+  estimatorData = null,
+  editingDraft = null,
+  onSaveDraftBill,
+  onClearEditingDraft,
 }: BillingTabProps) {
   const [openDropdownRowId, setOpenDropdownRowId] = useState<string | null>(
     null,
@@ -180,6 +212,7 @@ export default function BillingTab({
     Record<number, number>
   >({})
   const [partialReturnDate, setPartialReturnDate] = useState(todayDate)
+  const [savingDraft, setSavingDraft] = useState(false)
 
   useEffect(() => {
     if (carryOverNote) {
@@ -193,6 +226,19 @@ export default function BillingTab({
       setRecordExcessAsAdvance(false)
     }
   }, [carryOverNote])
+
+  useEffect(() => {
+    if (editingDraft) {
+      setConfirmedBanner(null)
+      setPopupBill(null)
+      setOverrideFinalTotal(editingDraft.bargainTotal || '')
+      setCreditPayingNow(editingDraft.amountPaidInitial || '')
+      setCreditPayingMode('Cash')
+      setIsFreeSampleOrWarranty(Boolean(editingDraft.freeSampleWarranty))
+      setNonStockLineIds({})
+      setRecordExcessAsAdvance(false)
+    }
+  }, [editingDraft])
 
   useEffect(() => {
     setShowPartialReturnForm(false)
@@ -231,6 +277,29 @@ export default function BillingTab({
       evaluateBillProfit(lineItems, inventory, profitTiers, overrideFinalTotal),
     [lineItems, inventory, profitTiers, overrideFinalTotal],
   )
+
+  const approvalEval = useMemo(
+    () =>
+      evaluateDraftApprovalRequirements({
+        items: lineItems,
+        inventory,
+        paymentMode: header.paymentMode,
+        finalTotal: profitEval.finalTotal.toNumber(),
+        subtotal: profitEval.calculatedSubtotal.toNumber(),
+        rules: approvalRules ?? DEFAULT_APPROVAL_RULES,
+      }),
+    [
+      lineItems,
+      inventory,
+      header.paymentMode,
+      profitEval.finalTotal,
+      profitEval.calculatedSubtotal,
+      approvalRules,
+    ],
+  )
+
+  const attachedEstimatorData = estimatorData ?? editingDraft?.estimatorData ?? null
+  const isLockedForEmployee = isEmployeeMode && approvalEval.requiresOwnerApproval
 
   const isCreditMode = !isEmployeeMode && header.paymentMode === 'Credit / Balance'
   const rawPayingNowDec = parseNonNegativeDecimal(creditPayingNow)
@@ -286,6 +355,27 @@ export default function BillingTab({
     !hasBlockedOverpayment &&
     !hasStockError &&
     !confirmedBanner
+
+  async function handleSaveDraftBill() {
+    if (!onSaveDraftBill || savingDraft || !hasValidDate || lineItems.length === 0) return
+    setSavingDraft(true)
+    try {
+      await onSaveDraftBill({
+        items: lineItems,
+        header,
+        amountPaidInitial: creditPayingNow,
+        bargainTotal: overrideFinalTotal,
+        freeSampleWarranty: isFreeSampleOrWarranty,
+        subtotal: profitEval.calculatedSubtotal.toFixed(2),
+        finalTotal: profitEval.finalTotal.toFixed(2),
+        totalBoxes,
+        estimatorData: attachedEstimatorData,
+        existingDraftId: editingDraft?.id,
+      })
+    } finally {
+      setSavingDraft(false)
+    }
+  }
 
   function handleSelectInventoryTile(lineId: string, tile: InventoryItem) {
     onChangeLineItems(
@@ -568,6 +658,46 @@ export default function BillingTab({
           </div>
         )}
 
+        {editingDraft && (
+          <div
+            className="inv-banner"
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              marginBottom: 12,
+              background: '#eff6ff',
+              borderColor: '#bfdbfe',
+              color: '#1e40af',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+              <FileText size={16} />
+              Editing Draft: {editingDraft.customerName || 'Walk-in Customer'}
+            </span>
+            <button
+              type="button"
+              className="btn btn-light btn-xs"
+              onClick={() => {
+                setConfirmedBanner(null)
+                setOverrideFinalTotal('')
+                setCreditPayingNow('')
+                setCreditPayingMode('Cash')
+                setIsFreeSampleOrWarranty(false)
+                setNonStockLineIds({})
+                setRecordExcessAsAdvance(false)
+                onClearEditingDraft?.()
+              }}
+            >
+              <X size={14} />
+              Clear
+            </button>
+          </div>
+        )}
+
         {/* Customer & Invoice Header */}
         <section className="card">
           <div className="card-header">
@@ -578,6 +708,26 @@ export default function BillingTab({
                   ? 'Customer & Dispatch Details'
                   : 'Customer & Payment'}
               </h2>
+              {attachedEstimatorData && (
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginTop: 6,
+                    padding: '3px 9px',
+                    borderRadius: 999,
+                    background: '#f0fdf4',
+                    border: '1px solid #bbf7d0',
+                    color: '#166534',
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
+                  }}
+                >
+                  <Ruler size={13} />
+                  Estimator Measurements Attached
+                </div>
+              )}
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {!isEmployeeMode && (
@@ -1522,7 +1672,45 @@ export default function BillingTab({
         {/* Bill Action Buttons */}
         {lineItems.length > 0 && (
           <div className="bill-action-bar" style={{ flexWrap: 'wrap', gap: 10 }}>
-            {!canConfirm && !confirmedBanner && (
+            {approvalEval.requiresOwnerApproval && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  width: '100%',
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  background: '#fffbeb',
+                  border: '1px solid #fde68a',
+                  color: '#92400e',
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <ShieldAlert size={15} />
+                  Requires Owner Approval
+                </span>
+                {approvalEval.triggerLabels.map((label) => (
+                  <span
+                    key={label}
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: '#fef3c7',
+                      border: '1px solid #fcd34d',
+                      fontSize: '0.74rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {label}
+                  </span>
+                ))}
+              </div>
+            )}
+            {!isLockedForEmployee && !canConfirm && !confirmedBanner && (
               <div
                 style={{
                   fontSize: '0.8rem',
@@ -1543,15 +1731,38 @@ export default function BillingTab({
                           : ''}
               </div>
             )}
-            <button
-              type="button"
-              className="btn btn-primary mobile-full-btn"
-              disabled={!canConfirm}
-              onClick={handleConfirmAndDeduct}
-            >
-              <CheckCircle2 size={16} />
-              Confirm Bill & Deduct Stock
-            </button>
+            {hasValidDate && onSaveDraftBill && (
+              <button
+                type="button"
+                className="btn btn-light mobile-full-btn"
+                disabled={savingDraft}
+                onClick={handleSaveDraftBill}
+              >
+                <Save size={16} />
+                {savingDraft ? 'Saving Draft…' : 'Save as Draft & Notify Owner'}
+              </button>
+            )}
+            {isLockedForEmployee ? (
+              <button
+                type="button"
+                className="btn btn-primary mobile-full-btn"
+                disabled={!onSaveDraftBill || !hasValidDate || savingDraft}
+                onClick={handleSaveDraftBill}
+              >
+                <Send size={16} />
+                {savingDraft ? 'Sending…' : 'Send for Owner Approval'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary mobile-full-btn"
+                disabled={!canConfirm}
+                onClick={handleConfirmAndDeduct}
+              >
+                <CheckCircle2 size={16} />
+                Confirm Bill & Deduct Stock
+              </button>
+            )}
           </div>
         )}
 

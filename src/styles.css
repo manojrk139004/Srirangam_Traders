@@ -3729,6 +3729,250 @@ body {
   }
 }
 
+/* ============================================================
+   Drafts & Owner Approvals Tab + Approval Rules Card
+   ============================================================ */
+.approval-rules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.approval-rule-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.approval-rule-field label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.approval-rule-help {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  line-height: 1.35;
+}
+
+.approval-rules-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin-bottom: 14px;
+}
+
+.approval-rules-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.drafts-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.drafts-mobile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drafts-desktop-split {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .drafts-mobile-list {
+    display: none;
+  }
+
+  .drafts-desktop-split {
+    display: grid;
+    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .drafts-desktop-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 75vh;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+
+  .drafts-desktop-detail {
+    position: sticky;
+    top: 16px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+  }
+}
+
+.draft-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.draft-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(180, 83, 9, 0.15);
+}
+
+.draft-card-header {
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 14px 16px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: inherit;
+}
+
+.draft-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.draft-card-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.draft-card-amount {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.draft-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.draft-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.draft-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.draft-pill-pending {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.draft-pill-credit {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.draft-pill-high {
+  background: #ffedd5;
+  color: #9a3412;
+}
+
+.draft-pill-discount {
+  background: #f3e8ff;
+  color: #6b21a8;
+}
+
+.draft-pill-reviewed {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.draft-pill-approved {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.draft-pill-rejected {
+  background: #fecdd3;
+  color: #9f1239;
+}
+
+.draft-pill-standard {
+  background: #f5f5f4;
+  color: #44403c;
+}
+
+.draft-detail-body {
+  padding: 0 16px 16px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.draft-estimator-drawer {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.draft-estimator-toggle {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  background: transparent;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.draft-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 /* Print Cleanup: ensure clean shop-ready invoice without nav/chrome */
 @media print {
   html,

@@ -42,6 +42,10 @@ service cloud.firestore {
     match /quarantine/{docId} {
       allow read, write: if isOwner();
     }
+    match /settings/approvalRules {
+      allow read: if isSignedIn();
+      allow write: if isOwner();
+    }
     match /settings/{docId} {
       allow read, write: if isOwner();
     }
@@ -79,6 +83,26 @@ service cloud.firestore {
     match /customers/{customerId} {
       allow read, create: if isSignedIn();
       allow update, delete: if isOwner();
+    }
+
+    // Draft bills & owner approval workflow
+    match /draftBills/{draftId} {
+      allow read: if isOwner() || (isEmployee() && resource.data.createdByUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        (isOwner() || request.resource.data.status in ['draft', 'pending_approval']);
+      allow update: if isOwner() || (
+        isEmployee() &&
+        resource.data.createdByUid == request.auth.uid &&
+        resource.data.status in ['draft', 'pending_approval', 'rejected'] &&
+        request.resource.data.status in ['draft', 'pending_approval'] &&
+        request.resource.data.createdByUid == resource.data.createdByUid
+      );
+      allow delete: if isOwner() || (
+        isEmployee() &&
+        resource.data.createdByUid == request.auth.uid &&
+        resource.data.status in ['draft', 'pending_approval']
+      );
     }
 
     // Deny everything else by default

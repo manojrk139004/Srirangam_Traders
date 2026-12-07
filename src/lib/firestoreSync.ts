@@ -51,6 +51,12 @@ import {
   type SavedBill,
   type TileReturnRecord,
 } from './inventoryStore'
+import {
+  DEFAULT_APPROVAL_RULES,
+  type ApprovalRules,
+  type DraftBillRecord,
+  type DraftBillStatus,
+} from './approvalWorkflow'
 
 export type UserRole = 'owner' | 'employee'
 
@@ -75,6 +81,8 @@ export interface ShopSyncHandlers {
   onEmployees?: (employees: EmployeeProfile[]) => void
   onCustomers?: (customers: CustomerRecord[]) => void
   onSettings?: (settings: ShopSettings) => void
+  onApprovalRules?: (rules: ApprovalRules) => void
+  onDraftBills?: (drafts: DraftBillRecord[]) => void
   onQuarantine?: (records: QuarantinedRecord[]) => void
   onError?: (scope: string, error: Error) => void
 }
@@ -220,6 +228,62 @@ export function subscribeShopData(
       handleErr('meta/counters'),
     ),
   )
+
+  // 5. Approval rules (both roles; defaults to DEFAULT_APPROVAL_RULES if doc doesn't exist)
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'settings', 'approvalRules'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data()
+          handlers.onApprovalRules?.({
+            highValueLimit:
+              typeof data.highValueLimit === 'number' && Number.isFinite(data.highValueLimit)
+                ? data.highValueLimit
+                : DEFAULT_APPROVAL_RULES.highValueLimit,
+            minMarginRetentionPercent:
+              typeof data.minMarginRetentionPercent === 'number' &&
+              Number.isFinite(data.minMarginRetentionPercent)
+                ? data.minMarginRetentionPercent
+                : DEFAULT_APPROVAL_RULES.minMarginRetentionPercent,
+            requireApprovalOnCredit:
+              typeof data.requireApprovalOnCredit === 'boolean'
+                ? data.requireApprovalOnCredit
+                : DEFAULT_APPROVAL_RULES.requireApprovalOnCredit,
+            updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+          })
+        } else {
+          handlers.onApprovalRules?.(DEFAULT_APPROVAL_RULES)
+        }
+      },
+      handleErr('settings/approvalRules'),
+    ),
+  )
+
+  // 6. Draft bills & approval queue (bounded by limit(100); employees only query their own without composite index)
+  const draftBillsQuery =
+    role === 'employee' && currentUid
+      ? query(
+          collection(db, 'draftBills'),
+          where('createdByUid', '==', currentUid),
+          limit(100),
+        )
+      : query(collection(db, 'draftBills'), orderBy('updatedAt', 'desc'), limit(100))
+
+  if (role === 'owner' || currentUid) {
+    unsubs.push(
+      onSnapshot(
+        draftBillsQuery,
+        (snap) => {
+          const drafts = snap.docs
+            .map((d) => ({ ...(d.data() as DraftBillRecord), id: d.id }))
+            .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+          handlers.onDraftBills?.(drafts)
+        },
+        handleErr('draftBills'),
+      ),
+    )
+  }
 
   // Owner-only private collections
   if (role === 'owner') {
@@ -1119,4 +1183,233 @@ export async function deleteReturnFromFirestore(
   } else {
     await deleteDoc(doc(firestore, 'returns', returnId))
   }
+}
+
+export async function saveApprovalRulesToFirestore(rules: ApprovalRules): Promise<void> {
+  if (!isFirebaseConfigured || !db) return
+  await setDoc(
+    doc(db, 'settings', 'approvalRules'),
+    stripUndefined({
+      ...rules,
+      updatedAt: new Date().toISOString(),
+    }),
+    { merge: true },
+  )
+}
+
+export async function saveDraftBillToFirestore(
+  draft: DraftBillRecord,
+): Promise<DraftBillRecord> {
+  const now = new Date().toISOString()
+  const payload: DraftBillRecord = {
+    ...draft,
+    createdByUid: draft.createdByUid || auth?.currentUser?.uid || '',
+    updatedAt: now,
+  }
+  if (!isFirebaseConfigured || !db) {
+    return payload
+  }
+  await setDoc(
+    doc(db, 'draftBills', payload.id),
+    stripUndefined(payload),
+    { merge: true },
+  )
+  return payload
+}
+
+export async function updateDraftBillStatusInFirestore(
+  draftId: string,
+  status: DraftBillStatus,
+  ownerNote?: string,
+): Promise<void> {
+  if (!isFirebaseConfigured || !db) return
+  const now = new Date().toISOString()
+  const updateData: Record<string, unknown> = {
+    status,
+    updatedAt: now,
+  }
+  if (ownerNote !== undefined) {
+    updateData.ownerNote = ownerNote.trim() || undefined
+  }
+  if (status === 'reviewed_can_proceed') {
+    updateData.reviewedAt = now
+  } else if (status === 'rejected') {
+    updateData.rejectedAt = now
+  } else if (status === 'approved') {
+    updateData.approvedAt = now
+  }
+  await setDoc(
+    doc(db, 'draftBills', draftId),
+    stripUndefined(updateData),
+    { merge: true },
+  )
+}
+
+/**
+ * Atomically approves and finalizes a draft bill inside a Firestore transaction:
+ * 1. Verifies the draft is not already approved.
+ * 2. Allocates the next invoice serial from `meta/counters`.
+ * 3. Validates & deducts `tiles_public/{itemId}.boxesInStock`.
+ * 4. Writes `bills/bill_${invoiceNumber}` and increments `meta/counters`.
+ * 5. Updates `draftBills/${draft.id}` to `status: 'approved'` with finalized metadata.
+ */
+export async function approveAndFinalizeDraftTransaction(
+  draft: DraftBillRecord,
+  ownerNote?: string,
+): Promise<{ bill: SavedBill; draft: DraftBillRecord }> {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error('Firebase is not configured.')
+  }
+  if (!isValidIsoDate(draft.date)) {
+    throw new Error(`Invalid bill date "${draft.date}". Expected YYYY-MM-DD.`)
+  }
+  const firestore = db
+
+  return runTransaction(firestore, async (tx) => {
+    const draftRef = doc(firestore, 'draftBills', draft.id)
+    const draftSnap = await tx.get(draftRef)
+    if (draftSnap.exists() && draftSnap.data().status === 'approved') {
+      throw new Error('This draft bill has already been approved and finalized.')
+    }
+
+    const countersRef = doc(firestore, 'meta', 'counters')
+    const countersSnap = await tx.get(countersRef)
+    const currentSerial = countersSnap.exists()
+      ? Math.max(1, Math.floor(Number(countersSnap.data().nextInvoiceSerial) || 1))
+      : 1
+
+    const invoiceNumber = formatAutoInvoiceNumber(draft.date, currentSerial)
+    const billId = `bill_${invoiceNumber}`
+    const billRef = doc(firestore, 'bills', billId)
+
+    const existingBillSnap = await tx.get(billRef)
+    if (existingBillSnap.exists()) {
+      throw new Error(`Duplicate bill detected for invoice ${invoiceNumber}.`)
+    }
+
+    const requiredByItem = new Map<string, number>()
+    for (const line of draft.items) {
+      if (!line.inventoryItemId) continue
+      const qty = Math.max(0, Math.floor(line.boxes) || 0)
+      if (qty > 0) {
+        requiredByItem.set(
+          line.inventoryItemId,
+          (requiredByItem.get(line.inventoryItemId) ?? 0) + qty,
+        )
+      }
+    }
+
+    const stockUpdates: Array<{
+      ref: DocumentReference<DocumentData>
+      nextBoxes: number
+    }> = []
+
+    for (const [itemId, requiredQty] of requiredByItem.entries()) {
+      const tileRef = doc(firestore, 'tiles_public', itemId)
+      const tileSnap = await tx.get(tileRef)
+      if (!tileSnap.exists()) {
+        throw new Error(`Inventory item "${itemId}" no longer exists.`)
+      }
+      const data = tileSnap.data()
+      const liveBoxes =
+        typeof data.boxesInStock === 'number'
+          ? data.boxesInStock
+          : typeof data.boxes === 'number'
+            ? data.boxes
+            : 0
+      if (liveBoxes < requiredQty) {
+        const name = typeof data.name === 'string' ? data.name : itemId
+        throw new Error(
+          `Insufficient stock for "${name}": requested ${requiredQty} boxes, only ${liveBoxes} available.`,
+        )
+      }
+      stockUpdates.push({ ref: tileRef, nextBoxes: liveBoxes - requiredQty })
+    }
+
+    const now = new Date().toISOString()
+    const subtotalDec = new Decimal(draft.subtotal || 0)
+    const finalDec = new Decimal(draft.finalTotal || 0)
+    const discountDec = Decimal.max(0, subtotalDec.minus(finalDec))
+    const totalBoxes =
+      draft.totalBoxes > 0
+        ? draft.totalBoxes
+        : draft.items.reduce((sum, it) => sum + Math.max(0, Math.floor(it.boxes) || 0), 0)
+
+    const savedBill: SavedBill = {
+      id: billId,
+      invoiceNumber,
+      date: draft.date,
+      customerName: draft.customerName,
+      customerPhone: draft.customerPhone,
+      villageSite: draft.villageSite,
+      paymentMode: draft.paymentMode,
+      items: draft.items.map((it) => {
+        const boxes = Math.max(0, Math.floor(it.boxes) || 0)
+        const rateDec = new Decimal(it.ratePerBox || 0)
+        return {
+          id: it.id,
+          label: it.label,
+          tileSize: it.tileSize,
+          tileDesignName: it.tileDesignQuery || it.label,
+          boxes,
+          soldBoxes: boxes,
+          returnedBoxes: 0,
+          ratePerBox: it.ratePerBox,
+          lineTotal: rateDec.times(boxes).toFixed(2),
+          inventoryItemId: it.inventoryItemId,
+        }
+      }),
+      totalBoxes,
+      subtotalBeforeDiscount: subtotalDec.toFixed(2),
+      discountAmount: discountDec.gt(0) ? discountDec.toFixed(2) : undefined,
+      grandTotal: finalDec.toFixed(2),
+      amountPaidInitial:
+        draft.paymentMode === 'Credit / Balance'
+          ? draft.amountPaidInitial || '0'
+          : undefined,
+      createdAt: now,
+    }
+
+    const cleanNote = ownerNote !== undefined ? ownerNote.trim() || undefined : draft.ownerNote
+    const updatedDraft: DraftBillRecord = {
+      ...draft,
+      status: 'approved',
+      finalizedBillId: billId,
+      finalizedInvoiceNumber: invoiceNumber,
+      approvedAt: now,
+      updatedAt: now,
+      ownerNote: cleanNote,
+    }
+
+    tx.set(
+      countersRef,
+      {
+        nextInvoiceSerial: currentSerial + 1,
+        updatedAt: now,
+      },
+      { merge: true },
+    )
+    for (const upd of stockUpdates) {
+      tx.update(upd.ref, {
+        boxesInStock: upd.nextBoxes,
+        boxes: upd.nextBoxes,
+        updatedAt: now,
+      })
+    }
+    tx.set(
+      billRef,
+      stripUndefined({
+        ...savedBill,
+        createdByUid: draft.createdByUid || auth?.currentUser?.uid || null,
+      }),
+    )
+    tx.set(draftRef, stripUndefined(updatedDraft), { merge: true })
+
+    return { bill: savedBill, draft: updatedDraft }
+  })
+}
+
+export async function deleteDraftBillFromFirestore(draftId: string): Promise<void> {
+  if (!isFirebaseConfigured || !db) return
+  await deleteDoc(doc(db, 'draftBills', draftId))
 }

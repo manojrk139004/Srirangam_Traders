@@ -130,3 +130,36 @@ export const onReturnCreatedNotifyOwner = onDocumentCreated('returns/{returnId}'
     },
   })
 })
+
+/**
+ * Instant Owner push alert whenever a draft bill or approval request is created in `draftBills/{draftId}`.
+ */
+export const onDraftBillCreatedNotifyOwner = onDocumentCreated('draftBills/{draftId}', async (event) => {
+  const snap = event.data
+  if (!snap) return
+
+  const data = snap.data() || {}
+  const status = String(data.status || 'draft')
+  const isApprovalNeeded = status === 'pending_approval' || Boolean(data.requiresOwnerApproval)
+  const customerName = String(data.customerName || 'Walk-in Customer')
+  const totalBoxes = Number(data.totalBoxes ?? 0)
+  const createdBy = String(data.createdByName || 'Staff')
+
+  const title = isApprovalNeeded
+    ? 'Sri Rangam Traders — Approval Needed'
+    : 'Sri Rangam Traders — New Bill Draft'
+  const body = isApprovalNeeded
+    ? `📝 Approval Needed (${createdBy}) — ${totalBoxes} Boxes (${customerName})`
+    : `📝 New Bill Draft (${createdBy}) — ${totalBoxes} Boxes (${customerName})`
+
+  await sendOwnerPushNotification({
+    title,
+    body,
+    data: {
+      type: isApprovalNeeded ? 'draft_approval_needed' : 'draft_created',
+      draftId: String(event.params.draftId),
+      tag: `draft-${event.params.draftId}`,
+      url: '/',
+    },
+  })
+})

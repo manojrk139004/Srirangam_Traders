@@ -29,6 +29,7 @@ export type AppTabId =
   | 'rooms'
   | 'bathroom'
   | 'billing'
+  | 'drafts'
   | 'returns'
   | 'inventory'
   | 'expenses'
@@ -41,6 +42,7 @@ interface HomeTabProps {
   expenses?: ExpenseEntry[]
   tileReturns?: TileReturnRecord[]
   todayDate: string
+  pendingDraftsCount?: number
   onNavigate: (tab: AppTabId) => void
 }
 
@@ -51,6 +53,7 @@ export default function HomeTab({
   expenses = [],
   tileReturns = [],
   todayDate,
+  pendingDraftsCount = 0,
   onNavigate,
 }: HomeTabProps) {
   const report = useMemo(
@@ -89,6 +92,36 @@ export default function HomeTab({
 
   return (
     <div className="home-wrap no-print">
+      {pendingDraftsCount > 0 && (
+        <div
+          className="inv-banner"
+          role="status"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            marginBottom: 14,
+            background: '#fffbeb',
+            borderColor: '#fde68a',
+            color: '#92400e',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+            <BellRing size={16} />
+            {pendingDraftsCount} Draft Bill{pendingDraftsCount === 1 ? '' : 's'} Pending Owner Approval
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary btn-xs"
+            onClick={() => onNavigate('drafts')}
+          >
+            Review Drafts
+          </button>
+        </div>
+      )}
+
       {/* Owner Pulse KPIs */}
       <section className="sum-kpi-grid" aria-label="Owner daily pulse">
         <div className="sum-kpi-card home-kpi">

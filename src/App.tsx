@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bath,
   Calculator,
+  ClipboardCheck,
   Download,
   Grid2x2,
   Home,
@@ -87,20 +88,34 @@ import ExpensesTab from './components/ExpensesTab'
 import HomeTab, { type AppTabId } from './components/HomeTab'
 import ReturnsTab from './components/ReturnsTab'
 import StockInventoryTab from './components/StockInventoryTab'
+import ApprovalRulesCard from './components/ApprovalRulesCard'
+import DraftsApprovalsTab from './components/DraftsApprovalsTab'
+import {
+  DEFAULT_APPROVAL_RULES,
+  evaluateDraftApprovalRequirements,
+  type ApprovalRules,
+  type DraftBillRecord,
+  type EstimatorSnapshotData,
+} from './lib/approvalWorkflow'
 import { isFirebaseConfigured } from './lib/firebase'
 import {
+  approveAndFinalizeDraftTransaction,
   confirmBillTransaction,
   deleteBillFromFirestore,
+  deleteDraftBillFromFirestore,
   deleteReturnFromFirestore,
   loadSampleDataToFirestore,
   logReturnTransaction,
   migrateLocalStorageToFirestoreOnce,
+  saveApprovalRulesToFirestore,
+  saveDraftBillToFirestore,
   subscribeShopData,
   syncBillUpdateToFirestore,
   syncEmployeesToFirestore,
   syncExpensesToFirestore,
   syncInventoryToFirestore,
   syncProfitTiersToFirestore,
+  updateDraftBillStatusInFirestore,
 } from './lib/firestoreSync'
 import {
   listenForegroundOwnerNotifications,
@@ -138,6 +153,7 @@ const ROOM_NAME_PRESETS = [
 const EMPLOYEE_ALLOWED_TABS: readonly AppTabId[] = [
   'rooms',
   'billing',
+  'drafts',
   'returns',
   'inventory',
 ]
@@ -221,7 +237,15 @@ export default function App() {
   const [ownerToasts, setOwnerToasts] = useState<
     Array<OwnerNotificationToast & { id: string }>
   >([])
+  const [approvalRules, setApprovalRules] = useState<ApprovalRules>(
+    DEFAULT_APPROVAL_RULES,
+  )
+  const [draftBills, setDraftBills] = useState<DraftBillRecord[]>([])
+  const [estimatorData, setEstimatorData] =
+    useState<EstimatorSnapshotData | null>(null)
+  const [editingDraft, setEditingDraft] = useState<DraftBillRecord | null>(null)
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
+  const seenDraftIdsRef = useRef<Set<string> | null>(null)
   const fullBackupInputRef = useRef<HTMLInputElement | null>(null)
 
   // Hydration guard: prevent any save/sync before initial state hydration completes
@@ -267,6 +291,42 @@ export default function App() {
       onSettings: (settings) => {
         if (Array.isArray(settings.profitTiers)) {
           setProfitTiers(settings.profitTiers)
+        }
+      },
+      onApprovalRules: (rules) => {
+        setApprovalRules(rules)
+      },
+      onDraftBills: (drafts) => {
+        setDraftBills(drafts)
+        if (isOwner) {
+          if (seenDraftIdsRef.current === null) {
+            seenDraftIdsRef.current = new Set(drafts.map((d) => d.id))
+          } else {
+            for (const d of drafts) {
+              if (
+                !seenDraftIdsRef.current.has(d.id) &&
+                (d.status === 'pending_approval' || d.status === 'draft')
+              ) {
+                seenDraftIdsRef.current.add(d.id)
+                const toastId = `draft-${d.id}-${Date.now()}`
+                setOwnerToasts((prev) =>
+                  [
+                    {
+                      id: toastId,
+                      title: d.requiresOwnerApproval
+                        ? 'Approval Needed'
+                        : 'New Bill Draft',
+                      body: `${d.createdByName || 'Staff'} saved ${d.totalBoxes} boxes for ${d.customerName || 'Customer'}`,
+                    },
+                    ...prev,
+                  ].slice(0, 4),
+                )
+                window.setTimeout(() => {
+                  setOwnerToasts((prev) => prev.filter((t) => t.id !== toastId))
+                }, 7000)
+              }
+            }
+          }
         }
       },
       onError: (scope, err) => {
@@ -551,6 +611,22 @@ export default function App() {
     if (summary.validRoomCount === 0) return
     const items = buildBillItemsFromRoomSummary(summary)
     setBillItems(items)
+    setEstimatorData({
+      source: 'rooms',
+      rooms: summary.sizeRows.map((row) => ({
+        roomName: row.roomName,
+        tileName: row.tile.name,
+        lengthFt: row.room.lengthFt,
+        breadthFt: row.room.breadthFt,
+        areaSqFt: Number(formatFraction(row.totalAreaSqFt, 2)),
+        includeSkirting: row.includeSkirting,
+        skirtingRft: Number(formatFraction(row.skirtingTotalRft, 2)),
+        skirtingBoxes: Number(formatFraction(row.skirtingExactBoxes, 2)),
+        exactBoxes: Number(formatFraction(row.totalExactBoxes, 2)),
+        finalBoxes: row.finalBoxes,
+      })),
+      capturedAt: new Date().toISOString(),
+    })
     setCarryOverNote(
       `Carried over ${items.length} ${items.length === 1 ? 'item' : 'items'} (${summary.grandTotalBoxes} boxes) from Room & Size Estimate.`,
     )
@@ -581,6 +657,33 @@ export default function App() {
     const totalCarried = items.reduce((sum, item) => sum + item.boxes, 0)
     const bathNames = bathrooms.map((b) => b.label).join(', ')
     setBillItems(items)
+    setEstimatorData({
+      source: includeOtherRooms && otherRoomsCount > 0 ? 'combined' : 'bathroom',
+      rooms:
+        includeOtherRooms && otherRoomsCount > 0
+          ? summary.sizeRows
+              .filter((r) => !replacedIds.has(r.room.id))
+              .map((row) => ({
+                roomName: row.roomName,
+                tileName: row.tile.name,
+                lengthFt: row.room.lengthFt,
+                breadthFt: row.room.breadthFt,
+                areaSqFt: Number(formatFraction(row.totalAreaSqFt, 2)),
+                includeSkirting: row.includeSkirting,
+                skirtingRft: Number(formatFraction(row.skirtingTotalRft, 2)),
+                skirtingBoxes: Number(formatFraction(row.skirtingExactBoxes, 2)),
+                exactBoxes: Number(formatFraction(row.totalExactBoxes, 2)),
+                finalBoxes: row.finalBoxes,
+              }))
+          : [],
+      bathroomSummary: bathrooms.map((b) => ({
+        label: b.label,
+        areaSqFt: Number(b.calc.grandTotalArea.toFixed(2)),
+        totalBoxes: b.calc.grandTotalBoxes,
+        layersSummary: `${Object.values(b.calc.categoryStats).filter((c) => c.boxesNeeded > 0).length} wall layers${b.calc.floorResult ? ' + floor' : ''}`,
+      })),
+      capturedAt: new Date().toISOString(),
+    })
     setCarryOverNote(
       includeOtherRooms && otherRoomsCount > 0
         ? `Carried over ${items.length} items (${totalCarried} boxes): Room Estimate + Bathroom Concept (${bathNames}).`
@@ -599,6 +702,8 @@ export default function App() {
     setSavedBills((prev) => [bill, ...prev])
     setNextInvoiceSerial((s) => s + 1)
     setCarryOverNote('')
+    setEstimatorData(null)
+    setEditingDraft(null)
     if (isFirebaseConfigured) {
       void confirmBillTransaction({ bill }).catch((err) => {
         showBackupMsg(
@@ -895,6 +1000,8 @@ export default function App() {
   function handleResetBillDraft() {
     setBillItems([])
     setCarryOverNote('')
+    setEstimatorData(null)
+    setEditingDraft(null)
     setBillHeader({
       date: todayISO(),
       customerName: '',
@@ -903,6 +1010,234 @@ export default function App() {
       paymentMode: 'Cash',
     })
   }
+
+  async function handleSaveApprovalRules(nextRules: ApprovalRules) {
+    if (!isOwner) return
+    setApprovalRules(nextRules)
+    if (isFirebaseConfigured) {
+      await saveApprovalRulesToFirestore(nextRules)
+    }
+    showBackupMsg('ok', 'Updated Owner approval & threshold rules.')
+  }
+
+  async function handleSaveDraftBill(draftInput: {
+    items: BillLineItem[]
+    header: BillingHeader
+    amountPaidInitial: string
+    bargainTotal: string
+    freeSampleWarranty: boolean
+    subtotal: string
+    finalTotal: string
+    totalBoxes: number
+    estimatorData: EstimatorSnapshotData | null
+    existingDraftId?: string
+  }) {
+    if (!user) return
+    const now = new Date().toISOString()
+    const evalRes = evaluateDraftApprovalRequirements({
+      items: draftInput.items,
+      inventory,
+      paymentMode: draftInput.header.paymentMode,
+      finalTotal: Number(draftInput.finalTotal) || 0,
+      subtotal: Number(draftInput.subtotal) || 0,
+      rules: approvalRules,
+    })
+    const draftId =
+      draftInput.existingDraftId ||
+      (typeof crypto !== 'undefined' && crypto.randomUUID
+        ? `draft_${crypto.randomUUID()}`
+        : `draft_${Date.now()}`)
+
+    const record: DraftBillRecord = {
+      id: draftId,
+      status: evalRes.requiresOwnerApproval ? 'pending_approval' : 'draft',
+      createdByUid: user.uid,
+      createdByName: displayName || user.email || (isOwner ? 'Owner' : 'Staff'),
+      createdAt: editingDraft?.createdAt ?? now,
+      updatedAt: now,
+      date: draftInput.header.date,
+      customerName: draftInput.header.customerName.trim() || 'Walk-in Customer',
+      customerPhone: draftInput.header.customerPhone.trim(),
+      villageSite: draftInput.header.villageSite.trim(),
+      paymentMode: draftInput.header.paymentMode,
+      amountPaidInitial: draftInput.amountPaidInitial,
+      bargainTotal: draftInput.bargainTotal,
+      freeSampleWarranty: draftInput.freeSampleWarranty,
+      items: draftInput.items,
+      subtotal: draftInput.subtotal,
+      finalTotal: draftInput.finalTotal,
+      totalBoxes: draftInput.totalBoxes,
+      requiresOwnerApproval: evalRes.requiresOwnerApproval,
+      triggers: evalRes.triggers,
+      triggerLabels: evalRes.triggerLabels,
+      estimatorData: draftInput.estimatorData ?? null,
+    }
+
+    setDraftBills((prev) => {
+      const filtered = prev.filter((d) => d.id !== record.id)
+      return [record, ...filtered]
+    })
+
+    if (isFirebaseConfigured) {
+      try {
+        await saveDraftBillToFirestore(record)
+      } catch (err) {
+        showBackupMsg(
+          'err',
+          `Draft cloud sync failed: ${err instanceof Error ? err.message : String(err)}`,
+        )
+        return
+      }
+    }
+
+    handleResetBillDraft()
+    showBackupMsg(
+      'ok',
+      record.requiresOwnerApproval
+        ? `Sent "${record.customerName}" for Owner approval.`
+        : `Saved draft for "${record.customerName}" & notified Owner.`,
+    )
+    setActiveTab('drafts')
+  }
+
+  async function handleApproveAndFinalizeDraft(
+    draft: DraftBillRecord,
+    ownerNote?: string,
+  ) {
+    if (!isOwner) return
+    if (isFirebaseConfigured) {
+      try {
+        const res = await approveAndFinalizeDraftTransaction(draft, ownerNote)
+        showBackupMsg(
+          'ok',
+          `Approved & finalized Invoice ${res.bill.invoiceNumber} (${draft.customerName}).`,
+        )
+      } catch (err) {
+        showBackupMsg(
+          'err',
+          `Approval failed: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    } else {
+      const now = new Date().toISOString()
+      setDraftBills((prev) =>
+        prev.map((d) =>
+          d.id === draft.id
+            ? { ...d, status: 'approved', ownerNote, approvedAt: now, updatedAt: now }
+            : d,
+        ),
+      )
+      showBackupMsg('ok', `Approved draft for ${draft.customerName}.`)
+    }
+  }
+
+  async function handleMarkDraftReviewed(
+    draft: DraftBillRecord,
+    ownerNote?: string,
+  ) {
+    if (!isOwner || draft.requiresOwnerApproval) return
+    const now = new Date().toISOString()
+    setDraftBills((prev) =>
+      prev.map((d) =>
+        d.id === draft.id
+          ? {
+              ...d,
+              status: 'reviewed_can_proceed',
+              ownerNote,
+              reviewedAt: now,
+              updatedAt: now,
+            }
+          : d,
+      ),
+    )
+    if (isFirebaseConfigured) {
+      await updateDraftBillStatusInFirestore(
+        draft.id,
+        'reviewed_can_proceed',
+        ownerNote,
+      )
+    }
+    showBackupMsg(
+      'ok',
+      `Marked "${draft.customerName}" reviewed — staff can proceed.`,
+    )
+  }
+
+  async function handleRejectDraft(draft: DraftBillRecord, ownerNote: string) {
+    if (!isOwner) return
+    const now = new Date().toISOString()
+    setDraftBills((prev) =>
+      prev.map((d) =>
+        d.id === draft.id
+          ? {
+              ...d,
+              status: 'rejected',
+              ownerNote,
+              rejectedAt: now,
+              updatedAt: now,
+            }
+          : d,
+      ),
+    )
+    if (isFirebaseConfigured) {
+      await updateDraftBillStatusInFirestore(draft.id, 'rejected', ownerNote)
+    }
+    showBackupMsg('ok', `Returned "${draft.customerName}" to staff for edits.`)
+  }
+
+  function handleEditDraftInBilling(draft: DraftBillRecord) {
+    setBillItems(draft.items)
+    setBillHeader({
+      date: draft.date,
+      customerName: draft.customerName,
+      customerPhone: draft.customerPhone,
+      villageSite: draft.villageSite,
+      paymentMode: draft.paymentMode,
+    })
+    setEstimatorData(draft.estimatorData ?? null)
+    setEditingDraft(draft)
+    setCarryOverNote(`Loaded draft for ${draft.customerName}`)
+    setActiveTab('billing')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  async function handleFinalizeReviewedDraft(draft: DraftBillRecord) {
+    if (draft.requiresOwnerApproval || draft.status !== 'reviewed_can_proceed') {
+      return
+    }
+    if (isFirebaseConfigured) {
+      try {
+        const res = await approveAndFinalizeDraftTransaction(
+          draft,
+          draft.ownerNote,
+        )
+        showBackupMsg(
+          'ok',
+          `Finalized Invoice ${res.bill.invoiceNumber} (${draft.customerName}).`,
+        )
+      } catch (err) {
+        showBackupMsg(
+          'err',
+          `Finalize failed: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
+  }
+
+  async function handleDeleteDraft(draftId: string) {
+    setDraftBills((prev) => prev.filter((d) => d.id !== draftId))
+    if (isFirebaseConfigured) {
+      await deleteDraftBillFromFirestore(draftId)
+    }
+  }
+
+  const pendingDraftsCount = useMemo(
+    () =>
+      draftBills.filter(
+        (d) => d.status === 'draft' || d.status === 'pending_approval',
+      ).length,
+    [draftBills],
+  )
 
   const lowStockCount = useMemo(
     () => inventory.filter((i) => i.boxes < 20).length,
@@ -1074,6 +1409,17 @@ export default function App() {
           </button>
           <button
             type="button"
+            className={`mode-tab ${activeTab === 'drafts' ? 'active' : ''}`}
+            onClick={() => setActiveTab('drafts')}
+          >
+            <ClipboardCheck size={16} />
+            Drafts
+            {pendingDraftsCount > 0 && (
+              <span className="mode-tab-badge warn">{pendingDraftsCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
             className={`mode-tab ${activeTab === 'returns' ? 'active' : ''}`}
             onClick={() => setActiveTab('returns')}
           >
@@ -1164,18 +1510,27 @@ export default function App() {
         )}
 
         {isOwner && activeTab === 'home' && (
-          <HomeTab
-            inventory={inventory}
-            bills={savedBills}
-            employees={employees}
-            expenses={expenses}
-            tileReturns={tileReturns}
-            todayDate={todayISO()}
-            onNavigate={(tab) => {
-              setActiveTab(tab)
-              window.scrollTo({ top: 0, behavior: 'smooth' })
-            }}
-          />
+          <>
+            <HomeTab
+              inventory={inventory}
+              bills={savedBills}
+              employees={employees}
+              expenses={expenses}
+              tileReturns={tileReturns}
+              todayDate={todayISO()}
+              pendingDraftsCount={pendingDraftsCount}
+              onNavigate={(tab) => {
+                setActiveTab(tab)
+                window.scrollTo({ top: 0, behavior: 'smooth' })
+              }}
+            />
+            <div style={{ marginTop: 18 }}>
+              <ApprovalRulesCard
+                rules={approvalRules}
+                onSaveRules={handleSaveApprovalRules}
+              />
+            </div>
+          </>
         )}
 
         {activeTab === 'rooms' && (
@@ -1733,6 +2088,27 @@ export default function App() {
             carryOverNote={carryOverNote}
             todayDate={todayISO()}
             isEmployeeMode={isEmployee}
+            approvalRules={approvalRules}
+            estimatorData={estimatorData}
+            editingDraft={editingDraft}
+            onSaveDraftBill={handleSaveDraftBill}
+            onClearEditingDraft={() => setEditingDraft(null)}
+          />
+        )}
+
+        {activeTab === 'drafts' && (
+          <DraftsApprovalsTab
+            drafts={draftBills}
+            inventory={inventory}
+            profitTiers={profitTiers}
+            isOwner={isOwner}
+            isEmployeeMode={isEmployee}
+            onApproveAndFinalize={handleApproveAndFinalizeDraft}
+            onMarkReviewed={handleMarkDraftReviewed}
+            onRejectDraft={handleRejectDraft}
+            onEditDraftInBilling={handleEditDraftInBilling}
+            onFinalizeReviewedDraft={handleFinalizeReviewedDraft}
+            onDeleteDraft={handleDeleteDraft}
           />
         )}
 
@@ -1824,6 +2200,35 @@ export default function App() {
         {isOwner ? (
           <button
             type="button"
+            className={`mobile-bottom-btn ${activeTab === 'drafts' ? 'active' : ''}`}
+            onClick={() => {
+              setMobileMoreOpen(false)
+              setActiveTab('drafts')
+            }}
+          >
+            <ClipboardCheck size={19} />
+            <span>
+              Drafts{pendingDraftsCount > 0 ? ` (${pendingDraftsCount})` : ''}
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`mobile-bottom-btn ${activeTab === 'drafts' ? 'active' : ''}`}
+            onClick={() => {
+              setMobileMoreOpen(false)
+              setActiveTab('drafts')
+            }}
+          >
+            <ClipboardCheck size={19} />
+            <span>
+              Drafts{pendingDraftsCount > 0 ? ` (${pendingDraftsCount})` : ''}
+            </span>
+          </button>
+        )}
+        {isOwner ? (
+          <button
+            type="button"
             className={`mobile-bottom-btn ${activeTab === 'inventory' ? 'active' : ''}`}
             onClick={() => {
               setMobileMoreOpen(false)
@@ -1859,17 +2264,19 @@ export default function App() {
             <span>Stock</span>
           </button>
         )}
-        <button
-          type="button"
-          className={`mobile-bottom-btn ${activeTab === 'returns' ? 'active' : ''}`}
-          onClick={() => {
-            setMobileMoreOpen(false)
-            setActiveTab('returns')
-          }}
-        >
-          <RotateCcw size={19} />
-          <span>Returns</span>
-        </button>
+        {!isOwner && (
+          <button
+            type="button"
+            className={`mobile-bottom-btn ${activeTab === 'returns' ? 'active' : ''}`}
+            onClick={() => {
+              setMobileMoreOpen(false)
+              setActiveTab('returns')
+            }}
+          >
+            <RotateCcw size={19} />
+            <span>Returns</span>
+          </button>
+        )}
         {isOwner && (
           <button
             type="button"
@@ -1891,6 +2298,7 @@ export default function App() {
               activeTab === 'home' ||
               activeTab === 'rooms' ||
               activeTab === 'bathroom' ||
+              activeTab === 'returns' ||
               activeTab === 'expenses'
                 ? 'active'
                 : ''
@@ -1963,6 +2371,17 @@ export default function App() {
               >
                 <Bath size={18} />
                 <span>Bathroom</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-more-item ${activeTab === 'returns' ? 'active' : ''}`}
+                onClick={() => {
+                  setActiveTab('returns')
+                  setMobileMoreOpen(false)
+                }}
+              >
+                <RotateCcw size={18} />
+                <span>Returns</span>
               </button>
               <button
                 type="button"
