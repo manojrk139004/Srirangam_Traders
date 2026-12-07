@@ -384,7 +384,12 @@ export default function BillingTab({
               ...item,
               inventoryItemId: tile.id,
               tileDesignQuery: tile.name,
-              tileSize: item.isManual && !item.tileSize ? tile.size : item.tileSize,
+              tileSize:
+                item.isManual && !item.tileSize
+                  ? tile.itemType === 'general'
+                    ? 'General'
+                    : tile.size
+                  : item.tileSize,
               ratePerBox:
                 item.ratePerBox.trim() !== ''
                   ? item.ratePerBox
@@ -424,6 +429,21 @@ export default function BillingTab({
       id: `bill-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       label: 'Extra / Adhesive / Tile',
       tileSize: '',
+      boxes: 1,
+      inventoryItemId: null,
+      tileDesignQuery: '',
+      ratePerBox: '',
+      isManual: true,
+    }
+    onChangeLineItems([...lineItems, newLine])
+    setConfirmedBanner(null)
+  }
+
+  function handleAddGeneralItem() {
+    const newLine: BillLineItem = {
+      id: `bill-general-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      label: 'Cement / Hardware / Sanitary',
+      tileSize: 'General',
       boxes: 1,
       inventoryItemId: null,
       tileDesignQuery: '',
@@ -1113,14 +1133,24 @@ export default function BillingTab({
                 Bill Items &amp; Stock Check
               </h2>
             </div>
-            <button
-              type="button"
-              className="btn btn-light"
-              onClick={handleAddManualItem}
-            >
-              <Plus size={15} />
-              Add Manual Item
-            </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-light"
+                onClick={handleAddGeneralItem}
+              >
+                <Plus size={15} />
+                Add General / Hardware Item
+              </button>
+              <button
+                type="button"
+                className="btn btn-light"
+                onClick={handleAddManualItem}
+              >
+                <Plus size={15} />
+                Add Manual Tile
+              </button>
+            </div>
           </div>
 
           {lineItems.length === 0 ? (
@@ -1200,6 +1230,7 @@ export default function BillingTab({
                                 }
                               >
                                 <option value="">Any / Non-tile</option>
+                                <option value="General">General / Hardware</option>
                                 {STANDARD_TILE_SIZES.map((sz) => (
                                   <option key={sz} value={sz}>
                                     {sz}
@@ -1282,7 +1313,11 @@ export default function BillingTab({
                                         <strong>{tile.name}</strong>{' '}
                                         <span className="opt-count mono">
                                           ({tile.boxes}{' '}
-                                          {tile.boxes === 1 ? 'box' : 'boxes'})
+                                          {tile.itemType === 'general'
+                                            ? tile.unitLabel || 'units'
+                                            : tile.boxes === 1
+                                              ? 'box'
+                                              : 'boxes'})
                                         </span>
                                       </span>
                                       <span className="opt-meta mono">

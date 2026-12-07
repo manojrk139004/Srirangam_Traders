@@ -13,6 +13,7 @@ import {
   computeTileNetProfit,
   type CustomBoxOperator,
   filterInventoryItems,
+  GENERAL_UNIT_OPTIONS,
   type InventoryItem,
   normalizeTileSize,
   type SavedBill,
@@ -59,11 +60,14 @@ export default function StockInventoryTab({
 }: StockInventoryTabProps) {
   // Add / Edit form state
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [formItemType, setFormItemType] = useState<'tile' | 'general'>('tile')
   const [formName, setFormName] = useState('')
   const [formSizeChoice, setFormSizeChoice] = useState<string>(
     STANDARD_TILE_SIZES[0],
   )
   const [formCustomSize, setFormCustomSize] = useState('')
+  const [formUnitLabel, setFormUnitLabel] = useState<string>('Piece')
+  const [formWeight, setFormWeight] = useState('')
   const [formCategory, setFormCategory] = useState<TileCategory>('Floor')
   const [formBoxes, setFormBoxes] = useState('')
   const [formFactoryRate, setFormFactoryRate] = useState('')
@@ -145,9 +149,12 @@ export default function StockInventoryTab({
 
   function resetForm() {
     setEditingId(null)
+    setFormItemType('tile')
     setFormName('')
     setFormSizeChoice(STANDARD_TILE_SIZES[0])
     setFormCustomSize('')
+    setFormUnitLabel('Piece')
+    setFormWeight('')
     setFormCategory('Floor')
     setFormBoxes('')
     setFormFactoryRate('')
@@ -165,13 +172,22 @@ export default function StockInventoryTab({
     if (isEmployeeMode) return
     const cleanName = formName.trim()
     if (!cleanName) {
-      setFormError('Please enter a Tile Design Name.')
+      setFormError(
+        formItemType === 'general'
+          ? 'Please enter an Item Name.'
+          : 'Please enter a Tile Design Name.',
+      )
       return
     }
+    const cleanWeight = formWeight.trim()
     const finalSize =
-      formSizeChoice === '__custom__'
-        ? formCustomSize.trim()
-        : formSizeChoice
+      formItemType === 'general'
+        ? cleanWeight
+          ? `${formUnitLabel} · ${cleanWeight}`
+          : formUnitLabel
+        : formSizeChoice === '__custom__'
+          ? formCustomSize.trim()
+          : formSizeChoice
     if (!finalSize) {
       setFormError('Please enter a custom Tile Size.')
       return
@@ -227,13 +243,16 @@ export default function StockInventoryTab({
                 boxes: boxesNum,
                 factoryRate: cleanFactoryRate,
                 defaultRate: cleanDefaultRate,
+                itemType: formItemType,
+                unitLabel: formItemType === 'general' ? formUnitLabel : undefined,
+                weight: formItemType === 'general' && cleanWeight ? cleanWeight : undefined,
                 addedAt: item.addedAt ?? item.updatedAt ?? now,
                 updatedAt: now,
               }
             : item,
         ),
       )
-      showBanner('ok', `Updated "${cleanName}" (${boxesNum} boxes).`)
+      showBanner('ok', `Updated "${cleanName}" (${finalSize}).`)
       resetForm()
       return
     }
@@ -246,19 +265,28 @@ export default function StockInventoryTab({
       boxes: boxesNum,
       factoryRate: cleanFactoryRate,
       defaultRate: cleanDefaultRate,
+      itemType: formItemType,
+      unitLabel: formItemType === 'general' ? formUnitLabel : undefined,
+      weight: formItemType === 'general' && cleanWeight ? cleanWeight : undefined,
       updatedAt: now,
       addedAt: now,
     }
     onChangeInventory([newItem, ...inventory])
-    showBanner('ok', `Added "${cleanName}" (${boxesNum} boxes) to godown stock.`)
+    const unitWord = formItemType === 'general' ? formUnitLabel : 'boxes'
+    showBanner('ok', `Added "${cleanName}" (${boxesNum} ${unitWord}) to godown stock.`)
     resetForm()
   }
 
   function handleStartEdit(item: InventoryItem) {
     if (isEmployeeMode) return
     setEditingId(item.id)
+    const isGeneral = item.itemType === 'general'
+    setFormItemType(isGeneral ? 'general' : 'tile')
     setFormName(item.name)
-    if (
+    if (isGeneral) {
+      setFormUnitLabel(item.unitLabel || 'Piece')
+      setFormWeight(item.weight || '')
+    } else if (
       (STANDARD_TILE_SIZES as readonly string[]).includes(item.size)
     ) {
       setFormSizeChoice(item.size)
@@ -446,51 +474,126 @@ export default function StockInventoryTab({
         </div>
 
         <form className="card-body" onSubmit={handleSaveForm}>
+          <div className="drafts-filter-bar" style={{ marginBottom: 14 }}>
+            <button
+              type="button"
+              className={`drafts-filter-pill ${formItemType === 'tile' ? 'is-active' : ''}`}
+              onClick={() => {
+                setFormItemType('tile')
+                if (
+                  formCategory === 'General / Hardware' ||
+                  formCategory === 'Sanitary / Fittings'
+                ) {
+                  setFormCategory('Floor')
+                }
+              }}
+            >
+              Tile Stock
+            </button>
+            <button
+              type="button"
+              className={`drafts-filter-pill ${formItemType === 'general' ? 'is-active' : ''}`}
+              onClick={() => {
+                setFormItemType('general')
+                if (
+                  formCategory !== 'General / Hardware' &&
+                  formCategory !== 'Sanitary / Fittings'
+                ) {
+                  setFormCategory('General / Hardware')
+                }
+              }}
+            >
+              General / Hardware / Sanitary
+            </button>
+          </div>
+
           <div className="inv-form-grid">
             <div>
               <label className="field-label" htmlFor="inv-name">
-                Tile Design Name
+                {formItemType === 'general'
+                  ? 'Item Name'
+                  : 'Tile Design Name'}
               </label>
               <input
                 id="inv-name"
                 type="text"
-                placeholder="e.g. Armani Grey Glossy"
+                placeholder={
+                  formItemType === 'general'
+                    ? 'e.g. Ultratech Cement, Epoxy, Fevikwik, Commode'
+                    : 'e.g. Armani Grey Glossy'
+                }
                 value={formName}
                 onChange={(e) => setFormName(e.target.value)}
               />
             </div>
 
-            <div>
-              <label className="field-label" htmlFor="inv-size">
-                Tile Size
-              </label>
-              <select
-                id="inv-size"
-                value={formSizeChoice}
-                onChange={(e) => setFormSizeChoice(e.target.value)}
-              >
-                {STANDARD_TILE_SIZES.map((sz) => (
-                  <option key={sz} value={sz}>
-                    {sz}
-                  </option>
-                ))}
-                <option value="__custom__">Custom Size...</option>
-              </select>
-            </div>
+            {formItemType === 'general' ? (
+              <>
+                <div>
+                  <label className="field-label" htmlFor="inv-unit-label">
+                    Unit
+                  </label>
+                  <select
+                    id="inv-unit-label"
+                    value={formUnitLabel}
+                    onChange={(e) => setFormUnitLabel(e.target.value)}
+                  >
+                    {GENERAL_UNIT_OPTIONS.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            {formSizeChoice === '__custom__' && (
-              <div>
-                <label className="field-label" htmlFor="inv-custom-size">
-                  Custom Size
-                </label>
-                <input
-                  id="inv-custom-size"
-                  type="text"
-                  placeholder="e.g. 12 × 24 in"
-                  value={formCustomSize}
-                  onChange={(e) => setFormCustomSize(e.target.value)}
-                />
-              </div>
+                <div>
+                  <label className="field-label" htmlFor="inv-weight">
+                    Weight / Spec (Optional)
+                  </label>
+                  <input
+                    id="inv-weight"
+                    type="text"
+                    placeholder="e.g. 50 kg, 100 ml, 20 g"
+                    value={formWeight}
+                    onChange={(e) => setFormWeight(e.target.value)}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <label className="field-label" htmlFor="inv-size">
+                    Tile Size
+                  </label>
+                  <select
+                    id="inv-size"
+                    value={formSizeChoice}
+                    onChange={(e) => setFormSizeChoice(e.target.value)}
+                  >
+                    {STANDARD_TILE_SIZES.map((sz) => (
+                      <option key={sz} value={sz}>
+                        {sz}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom Size...</option>
+                  </select>
+                </div>
+
+                {formSizeChoice === '__custom__' && (
+                  <div>
+                    <label className="field-label" htmlFor="inv-custom-size">
+                      Custom Size
+                    </label>
+                    <input
+                      id="inv-custom-size"
+                      type="text"
+                      placeholder="e.g. 12 × 24 in"
+                      value={formCustomSize}
+                      onChange={(e) => setFormCustomSize(e.target.value)}
+                    />
+                  </div>
+                )}
+              </>
             )}
 
             <div>
@@ -514,7 +617,9 @@ export default function StockInventoryTab({
 
             <div>
               <label className="field-label" htmlFor="inv-boxes">
-                Available Boxes
+                {formItemType === 'general'
+                  ? `Available Qty (${formUnitLabel}s)`
+                  : 'Available Boxes'}
               </label>
               <input
                 id="inv-boxes"
@@ -532,7 +637,9 @@ export default function StockInventoryTab({
 
             <div>
               <label className="field-label" htmlFor="inv-factory-rate">
-                Factory Price / Box (₹)
+                {formItemType === 'general'
+                  ? `Factory Price / ${formUnitLabel} (₹)`
+                  : 'Factory Price / Box (₹)'}
               </label>
               <input
                 id="inv-factory-rate"
@@ -553,7 +660,9 @@ export default function StockInventoryTab({
 
             <div>
               <label className="field-label" htmlFor="inv-rate">
-                Selling Price / Box (₹)
+                {formItemType === 'general'
+                  ? `Selling Price / ${formUnitLabel} (₹)`
+                  : 'Selling Price / Box (₹)'}
               </label>
               <input
                 id="inv-rate"
@@ -778,7 +887,12 @@ export default function StockInventoryTab({
                               isOut ? 'out' : isLow ? 'low' : 'ok'
                             }`}
                           >
-                            {item.boxes} {item.boxes === 1 ? 'box' : 'boxes'}
+                            {item.boxes}{' '}
+                            {item.itemType === 'general'
+                              ? item.unitLabel || 'units'
+                              : item.boxes === 1
+                                ? 'box'
+                                : 'boxes'}
                           </span>
                         </td>
                         {!isEmployeeMode && (

@@ -17,6 +17,8 @@ export type TileCategory =
   | 'Wall - HL/Design'
   | 'Wall - Top'
   | 'Parking'
+  | 'Sanitary / Fittings'
+  | 'General / Hardware'
 
 export const TILE_CATEGORIES: TileCategory[] = [
   'Floor',
@@ -25,6 +27,8 @@ export const TILE_CATEGORIES: TileCategory[] = [
   'Wall - HL/Design',
   'Wall - Top',
   'Parking',
+  'Sanitary / Fittings',
+  'General / Hardware',
 ]
 
 export const STANDARD_TILE_SIZES = [
@@ -33,6 +37,17 @@ export const STANDARD_TILE_SIZES = [
   '1 × 1.5 ft',
   '16 × 16 in',
   '1 × 1 ft',
+] as const
+
+export const GENERAL_UNIT_OPTIONS = [
+  'Piece',
+  'Bag',
+  'Bottle',
+  'Pack',
+  'Set',
+  'Kg',
+  'Litre',
+  'Box',
 ] as const
 
 export interface InventoryItem {
@@ -45,6 +60,9 @@ export interface InventoryItem {
   defaultRate: string
   updatedAt: string
   addedAt?: string
+  itemType?: 'tile' | 'general'
+  unitLabel?: string
+  weight?: string
 }
 
 export interface ProfitThresholdTier {
@@ -1128,9 +1146,12 @@ export function matchTilesByPrefix(
   const q = query.trim().toLowerCase()
   const sizeNorm = tileSizeFilter ? normalizeTileSize(tileSizeFilter) : ''
 
-  const sizeMatches = sizeNorm
-    ? items.filter((i) => normalizeTileSize(i.size) === sizeNorm)
-    : items
+  const sizeMatches =
+    tileSizeFilter === 'General'
+      ? items.filter((i) => i.itemType === 'general' || i.size === 'General')
+      : sizeNorm
+        ? items.filter((i) => normalizeTileSize(i.size) === sizeNorm)
+        : items
 
   const prefixMatches: InventoryItem[] = []
   const substringMatches: InventoryItem[] = []

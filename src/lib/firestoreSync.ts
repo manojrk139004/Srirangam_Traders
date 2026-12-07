@@ -122,6 +122,9 @@ function mapPublicTileDoc(id: string, data: DocumentData): InventoryItem {
     factoryRate: typeof data.factoryRate === 'string' ? data.factoryRate : undefined,
     updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
     addedAt: typeof data.addedAt === 'string' ? data.addedAt : undefined,
+    itemType: data.itemType === 'general' ? 'general' : undefined,
+    unitLabel: typeof data.unitLabel === 'string' ? data.unitLabel : undefined,
+    weight: typeof data.weight === 'string' ? data.weight : undefined,
   }
 }
 
@@ -1038,6 +1041,9 @@ export async function syncInventoryToFirestore(
         defaultRate: item.defaultRate,
         updatedAt: item.updatedAt,
         addedAt: item.addedAt,
+        itemType: item.itemType,
+        unitLabel: item.unitLabel,
+        weight: item.weight,
       }),
       { merge: true },
     )
