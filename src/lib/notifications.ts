@@ -55,10 +55,7 @@ export async function registerOwnerNotifications(
     const messaging = await getMessagingInstance()
     if (!messaging) return null
 
-    const meta = import.meta as ImportMeta & {
-      env?: Record<string, string | undefined>
-    }
-    const vapidKey = meta.env?.VITE_FIREBASE_VAPID_KEY
+    const vapidKey = (import.meta.env.VITE_FIREBASE_VAPID_KEY ?? '').trim()
     if (!vapidKey) {
       console.warn('VITE_FIREBASE_VAPID_KEY is missing; skipping FCM token registration.')
       return null
