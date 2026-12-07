@@ -537,7 +537,7 @@ export default function CreditLedgerSection({
                   const isSettled = p.totalPending.lte(0)
                   return (
                     <tr key={p.personKey}>
-                      <td>
+                      <td data-label="Customer">
                         <div style={{ fontWeight: 700 }}>{p.customerName}</div>
                         <div
                           className="mono"
@@ -573,13 +573,14 @@ export default function CreditLedgerSection({
                           )}
                         </div>
                       </td>
-                      <td className="num mono">
+                      <td data-label="Credits Given" className="num mono">
                         {formatINRExactTwoDecimals(p.totalCreditsGiven)}
                       </td>
-                      <td className="num mono" style={{ color: 'var(--emerald)' }}>
+                      <td data-label="Paid (Init + Ledger)" className="num mono" style={{ color: 'var(--emerald)' }}>
                         {formatINRExactTwoDecimals(totalPaidAll)}
                       </td>
                       <td
+                        data-label="Still Pending"
                         className="num mono"
                         style={{
                           fontWeight: 700,
@@ -588,7 +589,7 @@ export default function CreditLedgerSection({
                       >
                         {formatINRExactTwoDecimals(p.totalPending)}
                       </td>
-                      <td>
+                      <td data-label="7-Day Reminder">
                         {isSettled ? (
                           <span className="stock-badge ok">Settled ✓</span>
                         ) : p.isReminderDue ? (
@@ -602,7 +603,7 @@ export default function CreditLedgerSection({
                           </span>
                         )}
                       </td>
-                      <td className="num">
+                      <td data-label="Ledger Action" className="num">
                         <div className="inv-row-actions">
                           {p.isReminderDue && (
                             <button

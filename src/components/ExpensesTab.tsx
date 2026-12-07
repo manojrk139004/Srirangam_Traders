@@ -662,7 +662,7 @@ export default function ExpensesTab({
             <div style={{ alignSelf: 'end' }}>
               <button
                 type="submit"
-                className="btn btn-primary"
+                className="btn btn-primary mobile-full-btn"
                 style={{ width: '100%' }}
               >
                 <Plus size={15} />
@@ -723,7 +723,7 @@ export default function ExpensesTab({
                     )
                     return (
                       <tr key={emp.id}>
-                        <td>
+                        <td data-label="Employee">
                           <div style={{ fontWeight: 700 }}>{emp.name}</div>
                           <div
                             style={{
@@ -734,7 +734,7 @@ export default function ExpensesTab({
                             {emp.role}
                           </div>
                         </td>
-                        <td className="mono">
+                        <td className="mono" data-label="Joined & Working Days">
                           <div>{emp.joiningDate}</div>
                           <div
                             style={{
@@ -745,12 +745,12 @@ export default function ExpensesTab({
                             {tenureDays} days working
                           </div>
                         </td>
-                        <td className="num mono" style={{ fontWeight: 700 }}>
+                        <td className="num mono" data-label="Monthly Salary" style={{ fontWeight: 700 }}>
                           {formatINRExactTwoDecimals(
                             parseNonNegativeDecimal(emp.monthlySalary),
                           )}
                         </td>
-                        <td className="num">
+                        <td className="num" data-label={`${monthLabel} Days`}>
                           <div
                             style={{
                               display: 'inline-flex',
@@ -782,11 +782,12 @@ export default function ExpensesTab({
                         </td>
                         <td
                           className="num mono"
+                          data-label={`Payable (${monthLabel})`}
                           style={{ fontWeight: 700, color: 'var(--danger)' }}
                         >
                           {formatINRExactTwoDecimals(payable)}
                         </td>
-                        <td>
+                        <td data-label="Hikes">
                           <span
                             className={`stock-badge ${
                               emp.hikeCount > 0 ? 'ok' : 'warn'
@@ -796,7 +797,7 @@ export default function ExpensesTab({
                             {emp.hikeCount === 1 ? 'hike' : 'hikes'}
                           </span>
                         </td>
-                        <td className="num">
+                        <td className="num" data-label="Actions">
                           <div className="inv-row-actions">
                             <button
                               type="button"
@@ -1007,7 +1008,7 @@ export default function ExpensesTab({
             <div style={{ alignSelf: 'end' }}>
               <button
                 type="submit"
-                className="btn btn-primary"
+                className="btn btn-primary mobile-full-btn"
                 style={{ width: '100%' }}
               >
                 <Plus size={15} />
@@ -1073,11 +1074,11 @@ export default function ExpensesTab({
                     const effFrom = ex.effectiveFrom || ex.date
                     return (
                       <tr key={ex.id}>
-                        <td style={{ fontWeight: 700 }}>{ex.title}</td>
-                        <td>
+                        <td data-label="Expense Title" style={{ fontWeight: 700 }}>{ex.title}</td>
+                        <td data-label="Category">
                           <span className="cat-pill">{ex.category}</span>
                         </td>
-                        <td>
+                        <td data-label="Frequency">
                           <span
                             className={`stock-badge ${
                               ex.frequency === 'monthly' ? 'ok' : 'warn'
@@ -1088,7 +1089,7 @@ export default function ExpensesTab({
                               : 'One-Time'}
                           </span>
                         </td>
-                        <td className="mono">
+                        <td className="mono" data-label="Date / Effective Window">
                           {ex.frequency === 'monthly' ? (
                             <>
                               <div>{effFrom}</div>
@@ -1105,19 +1106,19 @@ export default function ExpensesTab({
                             ex.date
                           )}
                         </td>
-                        <td className="num mono" style={{ fontWeight: 700 }}>
+                        <td className="num mono" data-label="Amount (₹)" style={{ fontWeight: 700 }}>
                           {formatINRExactTwoDecimals(
                             parseNonNegativeDecimal(ex.amount),
                           )}
                         </td>
-                        <td className="num">
+                        <td className="num" data-label="Status">
                           <span
                             className={`stock-badge ${applies ? 'ok' : 'neutral'}`}
                           >
                             {applies ? `Active (${monthLabel})` : `Not in ${monthLabel}`}
                           </span>
                         </td>
-                        <td className="num">
+                        <td className="num" data-label="Actions">
                           <div className="inv-row-actions">
                             <button
                               type="button"

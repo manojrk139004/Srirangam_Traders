@@ -9,6 +9,7 @@ import {
   Home,
   Layers,
   LogOut,
+  MoreHorizontal,
   Package,
   Plus,
   Receipt,
@@ -17,6 +18,7 @@ import {
   Trash2,
   Upload,
   Users,
+  X,
 } from 'lucide-react'
 import { useAuth } from './contexts/AuthContext'
 import LoginScreen from './components/LoginScreen'
@@ -219,6 +221,7 @@ export default function App() {
   const [ownerToasts, setOwnerToasts] = useState<
     Array<OwnerNotificationToast & { id: string }>
   >([])
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
   const fullBackupInputRef = useRef<HTMLInputElement | null>(null)
 
   // Hydration guard: prevent any save/sync before initial state hydration completes
@@ -931,50 +934,6 @@ export default function App() {
 
   return (
     <>
-      <style>{`
-        .mobile-bottom-nav {
-          display: none;
-        }
-        @media (max-width: 767px) {
-          .app-shell {
-            padding-bottom: 84px;
-          }
-          .mobile-bottom-nav {
-            position: fixed;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            z-index: 60;
-            display: flex;
-            align-items: stretch;
-            justify-content: space-around;
-            background: #ffffff;
-            border-top: 1px solid var(--border, #e5e0d8);
-            box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
-            padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
-          }
-          .mobile-bottom-btn {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 3px;
-            background: transparent;
-            border: none;
-            padding: 6px 4px;
-            font-size: 0.72rem;
-            font-weight: 600;
-            color: var(--ink-muted, #57534e);
-            cursor: pointer;
-            border-radius: 8px;
-          }
-          .mobile-bottom-btn.active {
-            color: var(--accent, #b45309);
-            background: rgba(180, 83, 9, 0.08);
-          }
-        }
-      `}</style>
       <div className="app-shell">
         {/* Top Bar */}
         <header className="topbar no-print">
@@ -984,11 +943,11 @@ export default function App() {
             onClick={() => setActiveTab(isOwner ? 'home' : 'billing')}
           >
             <div className="brand-mark">
-              <Grid2x2 size={22} />
+              <Grid2x2 size={20} />
             </div>
             <div style={{ textAlign: 'left' }}>
               <h1>Sri Rangam Traders</h1>
-              <p>Pavagada · Tiles Showroom &amp; Godown</p>
+              <p className="desktop-only">Pavagada · Tiles Showroom &amp; Godown</p>
             </div>
           </button>
 
@@ -1004,7 +963,7 @@ export default function App() {
                 />
                 <button
                   type="button"
-                  className="btn btn-outline-light"
+                  className="btn btn-outline-light desktop-only"
                   onClick={() => fullBackupInputRef.current?.click()}
                   title="Restore Full Shop Backup (Tiles, Bills & Credit Khata)"
                 >
@@ -1013,7 +972,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-outline-light"
+                  className="btn btn-outline-light desktop-only"
                   onClick={handleExportFullBackup}
                   title="Download Full Shop Backup (.json)"
                 >
@@ -1026,7 +985,7 @@ export default function App() {
               <>
                 <button
                   type="button"
-                  className="btn btn-outline-light"
+                  className="btn btn-outline-light desktop-only"
                   onClick={handleResetAll}
                   title="Start a fresh estimate"
                 >
@@ -1035,7 +994,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-proceed"
+                  className="btn btn-proceed desktop-only"
                   onClick={handleProceedFromRooms}
                   disabled={summary.validRoomCount === 0}
                 >
@@ -1044,17 +1003,7 @@ export default function App() {
                 </button>
               </>
             )}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '4px 10px',
-                borderRadius: 999,
-                background: 'rgba(255, 255, 255, 0.14)',
-                fontSize: '0.78rem',
-              }}
-            >
+            <div className="topbar-role-pill">
               <span
                 style={{
                   fontWeight: 700,
@@ -1065,18 +1014,19 @@ export default function App() {
               >
                 {isOwner ? 'Owner' : 'Employee'}
               </span>
-              <span style={{ opacity: 0.9 }}>
+              <span className="desktop-only" style={{ opacity: 0.9 }}>
                 {displayName || user.email}
               </span>
             </div>
             <button
               type="button"
-              className="btn btn-outline-light"
+              className="btn btn-outline-light topbar-signout-btn"
               onClick={() => void signOutUser()}
               title="Sign Out"
+              aria-label="Sign Out"
             >
               <LogOut size={15} />
-              Sign Out
+              <span className="desktop-only">Sign Out</span>
             </button>
           </div>
         </header>
@@ -1380,8 +1330,8 @@ export default function App() {
                 <tbody>
                   {summary.roomCalculations.map((rc, index) => (
                     <tr key={rc.room.id}>
-                      <td className="room-num mono">{index + 1}</td>
-                      <td>
+                      <td className="room-num mono" data-label="Room #">{index + 1}</td>
+                      <td className="mobile-stack-cell" data-label="Room Name">
                         <input
                           type="text"
                           aria-label={`Room ${index + 1} name`}
@@ -1394,7 +1344,7 @@ export default function App() {
                           }
                         />
                       </td>
-                      <td>
+                      <td className="mobile-stack-cell" data-label="Tile Size">
                         <select
                           aria-label={`Room ${index + 1} tile size`}
                           value={rc.room.tileId}
@@ -1411,7 +1361,7 @@ export default function App() {
                           ))}
                         </select>
                       </td>
-                      <td className="num">
+                      <td className="num mobile-stack-cell" data-label="Length (ft)">
                         <input
                           type="text"
                           inputMode="decimal"
@@ -1429,7 +1379,7 @@ export default function App() {
                           }
                         />
                       </td>
-                      <td className="num">
+                      <td className="num mobile-stack-cell" data-label="Breadth (ft)">
                         <input
                           type="text"
                           inputMode="decimal"
@@ -1447,10 +1397,10 @@ export default function App() {
                           }
                         />
                       </td>
-                      <td className="num mono">
+                      <td className="num mono" data-label="Area (sq.ft)">
                         {rc.isValid ? formatFraction(rc.areaSqFt, 2) : '—'}
                       </td>
-                      <td className="num mono" style={{ fontWeight: 600 }}>
+                      <td className="num mono" style={{ fontWeight: 600 }} data-label="Exact Boxes">
                         {rc.isValid ? formatFraction(rc.exactBoxes, 2) : '—'}
                       </td>
                       <td>
@@ -1544,7 +1494,7 @@ export default function App() {
                     {summary.sizeRows.map((row) => {
                       return (
                         <tr key={row.id}>
-                          <td>
+                          <td className="mobile-stack-cell" data-label="Room & Tile">
                             <div className="size-name">{row.roomName}</div>
                             <div className="size-sub">
                               {row.tile.name} · {row.tile.piecesPerBox} pcs/box ·{' '}
@@ -1594,13 +1544,13 @@ export default function App() {
                               </div>
                             )}
                           </td>
-                          <td className="num mono">
+                          <td className="num mono" data-label="Area">
                             {formatFraction(row.totalAreaSqFt, 2)} sq.ft.
                           </td>
-                          <td className="num mono" style={{ fontWeight: 600 }}>
+                          <td className="num mono" style={{ fontWeight: 600 }} data-label="Exact Boxes">
                             {formatFraction(row.totalExactBoxes, 2)}
                           </td>
-                          <td>
+                          <td className="mobile-stack-cell" data-label="Rounding">
                             {row.isExactInteger ? (
                               <span className="exact-badge">
                                 Exact ({row.finalBoxes})
@@ -1638,12 +1588,12 @@ export default function App() {
                               </div>
                             )}
                           </td>
-                          <td className="num">
+                          <td className="num" data-label="Final Boxes">
                             <span className="final-boxes-pill mono">
                               {row.finalBoxes}
                             </span>
                           </td>
-                          <td className="num">
+                          <td className="num mobile-stack-cell" data-label="Price / Box (₹)">
                             <div className="price-input-wrap">
                               <span className="price-prefix">₹</span>
                               <input
@@ -1663,6 +1613,7 @@ export default function App() {
                           <td
                             className="num mono"
                             style={{ fontWeight: 700, fontSize: '0.98rem' }}
+                            data-label="Amount (₹)"
                           >
                             {row.pricePerBox.gt(0)
                               ? formatINRExactTwoDecimals(row.lineTotal)
@@ -1862,46 +1813,194 @@ export default function App() {
         <button
           type="button"
           className={`mobile-bottom-btn ${activeTab === 'billing' ? 'active' : ''}`}
-          onClick={() => setActiveTab('billing')}
+          onClick={() => {
+            setMobileMoreOpen(false)
+            setActiveTab('billing')
+          }}
         >
-          <Receipt size={18} />
+          <Receipt size={19} />
           <span>Billing</span>
         </button>
-        <button
-          type="button"
-          className={`mobile-bottom-btn ${activeTab === 'rooms' ? 'active' : ''}`}
-          onClick={() => setActiveTab('rooms')}
-        >
-          <Layers size={18} />
-          <span>Estimate</span>
-        </button>
-        <button
-          type="button"
-          className={`mobile-bottom-btn ${activeTab === 'inventory' ? 'active' : ''}`}
-          onClick={() => setActiveTab('inventory')}
-        >
-          <Package size={18} />
-          <span>Stock</span>
-        </button>
+        {isOwner ? (
+          <button
+            type="button"
+            className={`mobile-bottom-btn ${activeTab === 'inventory' ? 'active' : ''}`}
+            onClick={() => {
+              setMobileMoreOpen(false)
+              setActiveTab('inventory')
+            }}
+          >
+            <Package size={19} />
+            <span>Stock</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`mobile-bottom-btn ${activeTab === 'rooms' ? 'active' : ''}`}
+            onClick={() => {
+              setMobileMoreOpen(false)
+              setActiveTab('rooms')
+            }}
+          >
+            <Layers size={19} />
+            <span>Estimate</span>
+          </button>
+        )}
+        {!isOwner && (
+          <button
+            type="button"
+            className={`mobile-bottom-btn ${activeTab === 'inventory' ? 'active' : ''}`}
+            onClick={() => {
+              setMobileMoreOpen(false)
+              setActiveTab('inventory')
+            }}
+          >
+            <Package size={19} />
+            <span>Stock</span>
+          </button>
+        )}
         <button
           type="button"
           className={`mobile-bottom-btn ${activeTab === 'returns' ? 'active' : ''}`}
-          onClick={() => setActiveTab('returns')}
+          onClick={() => {
+            setMobileMoreOpen(false)
+            setActiveTab('returns')
+          }}
         >
-          <RotateCcw size={18} />
+          <RotateCcw size={19} />
           <span>Returns</span>
         </button>
         {isOwner && (
           <button
             type="button"
             className={`mobile-bottom-btn ${activeTab === 'summary' ? 'active' : ''}`}
-            onClick={() => setActiveTab('summary')}
+            onClick={() => {
+              setMobileMoreOpen(false)
+              setActiveTab('summary')
+            }}
           >
-            <BarChart3 size={18} />
+            <BarChart3 size={19} />
             <span>Summary</span>
           </button>
         )}
+        {isOwner && (
+          <button
+            type="button"
+            className={`mobile-bottom-btn ${
+              mobileMoreOpen ||
+              activeTab === 'home' ||
+              activeTab === 'rooms' ||
+              activeTab === 'bathroom' ||
+              activeTab === 'expenses'
+                ? 'active'
+                : ''
+            }`}
+            onClick={() => setMobileMoreOpen((v) => !v)}
+          >
+            <MoreHorizontal size={19} />
+            <span>More</span>
+          </button>
+        )}
       </nav>
+
+      {/* Owner Mobile "More" Bottom Sheet */}
+      {isOwner && mobileMoreOpen && (
+        <div
+          className="mobile-more-backdrop no-print"
+          onClick={() => setMobileMoreOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="More navigation and shop tools"
+        >
+          <div
+            className="mobile-more-sheet"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mobile-more-header">
+              <div>
+                <strong>More Tools &amp; Tabs</strong>
+                <span>{displayName || user.email}</span>
+              </div>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Close menu"
+                onClick={() => setMobileMoreOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mobile-more-grid">
+              <button
+                type="button"
+                className={`mobile-more-item ${activeTab === 'home' ? 'active' : ''}`}
+                onClick={() => {
+                  setActiveTab('home')
+                  setMobileMoreOpen(false)
+                }}
+              >
+                <Home size={18} />
+                <span>Home</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-more-item ${activeTab === 'rooms' ? 'active' : ''}`}
+                onClick={() => {
+                  setActiveTab('rooms')
+                  setMobileMoreOpen(false)
+                }}
+              >
+                <Layers size={18} />
+                <span>Estimate</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-more-item ${activeTab === 'bathroom' ? 'active' : ''}`}
+                onClick={() => {
+                  setActiveTab('bathroom')
+                  setMobileMoreOpen(false)
+                }}
+              >
+                <Bath size={18} />
+                <span>Bathroom</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-more-item ${activeTab === 'expenses' ? 'active' : ''}`}
+                onClick={() => {
+                  setActiveTab('expenses')
+                  setMobileMoreOpen(false)
+                }}
+              >
+                <Users size={18} />
+                <span>Expenses</span>
+              </button>
+              <button
+                type="button"
+                className="mobile-more-item"
+                onClick={() => {
+                  setMobileMoreOpen(false)
+                  handleExportFullBackup()
+                }}
+              >
+                <Download size={18} />
+                <span>Backup Shop</span>
+              </button>
+              <button
+                type="button"
+                className="mobile-more-item"
+                onClick={() => {
+                  setMobileMoreOpen(false)
+                  fullBackupInputRef.current?.click()
+                }}
+              >
+                <Upload size={18} />
+                <span>Restore Backup</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Backup Restore Confirmation Modal with Diff Preview */}
       {isOwner && pendingRestore && (

@@ -516,7 +516,7 @@ export default function BathroomConceptCalculator({
             </button>
             <button
               type="button"
-              className="btn btn-proceed"
+              className="btn btn-proceed mobile-full-btn"
               disabled={
                 linkedBathrooms.length > 0 && includeAllFromEstimate
                   ? totalAllBathBoxes === 0
@@ -1547,7 +1547,7 @@ export default function BathroomConceptCalculator({
               </button>
               <button
                 type="button"
-                className="btn btn-proceed"
+                className="btn btn-proceed mobile-full-btn"
                 style={{ width: '100%', marginTop: 10 }}
                 disabled={
                   linkedBathrooms.length > 0 && includeAllFromEstimate

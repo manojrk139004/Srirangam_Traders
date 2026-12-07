@@ -571,7 +571,7 @@ export default function StockInventoryTab({
             </div>
 
             <div className="inv-form-actions">
-              <button type="submit" className="btn btn-primary">
+              <button type="submit" className="btn btn-primary mobile-full-btn">
                 <Plus size={16} />
                 {editingId ? 'Save Changes' : 'Add Tile Stock'}
               </button>
@@ -763,16 +763,16 @@ export default function StockInventoryTab({
                     )
                     return (
                       <tr key={item.id} className={rowClass}>
-                        <td>
+                        <td data-label="Tile Design">
                           <div style={{ fontWeight: 700 }}>{item.name}</div>
                         </td>
-                        <td className="mono" style={{ fontSize: '0.86rem' }}>
+                        <td data-label="Size" className="mono" style={{ fontSize: '0.86rem' }}>
                           {item.size}
                         </td>
-                        <td>
+                        <td data-label="Category">
                           <span className="cat-pill">{item.category}</span>
                         </td>
-                        <td className="num">
+                        <td data-label="Available Boxes" className="num">
                           <span
                             className={`stock-count-badge mono ${
                               isOut ? 'out' : isLow ? 'low' : 'ok'
@@ -783,17 +783,17 @@ export default function StockInventoryTab({
                         </td>
                         {!isEmployeeMode && (
                           <>
-                            <td className="num mono">
+                            <td data-label="Factory / Box" className="num mono">
                               {factoryDec.gt(0)
                                 ? formatINRExactTwoDecimals(factoryDec)
                                 : '—'}
                             </td>
-                            <td className="num mono">
+                            <td data-label="Selling / Box" className="num mono">
                               {rateDec.gt(0)
                                 ? formatINRExactTwoDecimals(rateDec)
                                 : '—'}
                             </td>
-                            <td className="num">
+                            <td data-label="Net Profit %" className="num">
                               {profitInfo ? (
                                 <span
                                   className={`stock-count-badge mono ${
@@ -811,7 +811,7 @@ export default function StockInventoryTab({
                                 <span style={{ color: 'var(--ink-subtle)' }}>—</span>
                               )}
                             </td>
-                            <td className="num">
+                            <td data-label="Actions" className="num">
                               <div className="inv-row-actions">
                                 {addingRowId === item.id ? (
                                   <div className="inline-add-boxes">

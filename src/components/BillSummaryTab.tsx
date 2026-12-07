@@ -804,16 +804,16 @@ export default function BillSummaryTab({
                     <tbody>
                       {report.topSellingTiles.map((t, idx) => (
                         <tr key={t.key}>
-                          <td className="mono">{idx + 1}</td>
-                          <td style={{ fontWeight: 700 }}>{t.name}</td>
-                          <td className="mono">{t.size}</td>
-                          <td className="num mono">
+                          <td className="mono" data-label="#">{idx + 1}</td>
+                          <td data-label="Tile Design" style={{ fontWeight: 700 }}>{t.name}</td>
+                          <td className="mono" data-label="Size">{t.size}</td>
+                          <td className="num mono" data-label="Sold">
                             <strong>{t.boxesSold}</strong>
                           </td>
-                          <td className="num mono">
+                          <td className="num mono" data-label="Revenue">
                             {formatINRExactTwoDecimals(t.revenue)}
                           </td>
-                          <td className="num mono">
+                          <td className="num mono" data-label="Stock Left">
                             {t.currentStock !== null ? t.currentStock : '—'}
                           </td>
                         </tr>
@@ -1023,15 +1023,15 @@ export default function BillSummaryTab({
                   <tbody>
                     {report.deadStockItems.map((d) => (
                       <tr key={d.item.id}>
-                        <td style={{ fontWeight: 700 }}>{d.item.name}</td>
-                        <td className="mono">{d.item.size}</td>
-                        <td className="num mono">{d.item.boxes}</td>
-                        <td className="num mono" style={{ color: 'var(--danger)' }}>
+                        <td data-label="Tile Design" style={{ fontWeight: 700 }}>{d.item.name}</td>
+                        <td className="mono" data-label="Size">{d.item.size}</td>
+                        <td className="num mono" data-label="In Stock">{d.item.boxes}</td>
+                        <td className="num mono" data-label="Locked Value" style={{ color: 'var(--danger)' }}>
                           {d.stockValue.gt(0)
                             ? formatINRExactTwoDecimals(d.stockValue)
                             : '—'}
                         </td>
-                        <td className="num">
+                        <td className="num" data-label="Status">
                           <span
                             className={`stock-badge ${
                               d.deadSeverity === 'serious' ? 'out' : 'warn'
@@ -1096,7 +1096,7 @@ export default function BillSummaryTab({
                   <tbody>
                     {report.slowMovingItems.slice(0, 6).map((s) => (
                       <tr key={s.item.id}>
-                        <td style={{ fontWeight: 700 }}>
+                        <td data-label="Tile Design" style={{ fontWeight: 700 }}>
                           {s.item.name}{' '}
                           <span
                             className="mono"
@@ -1108,12 +1108,12 @@ export default function BillSummaryTab({
                             ({s.item.size})
                           </span>
                         </td>
-                        <td className="num mono">{s.boxesSoldAllTime}</td>
-                        <td className="num mono">{s.item.boxes}</td>
-                        <td className="num mono">
+                        <td className="num mono" data-label="Sold">{s.boxesSoldAllTime}</td>
+                        <td className="num mono" data-label="In Stock">{s.item.boxes}</td>
+                        <td className="num mono" data-label="Turnover">
                           {s.turnoverPct.toFixed(0)}%
                         </td>
-                        <td className="num">
+                        <td className="num" data-label="Status">
                           <span
                             className={`stock-badge ${
                               s.turnoverSeverity === 'serious' ? 'out' : 'warn'
@@ -1125,7 +1125,7 @@ export default function BillSummaryTab({
                             · {s.daysInGodown}d
                           </span>
                         </td>
-                        <td className="num mono">
+                        <td className="num mono" data-label="Stock Value">
                           {s.stockValue.gt(0)
                             ? formatINRExactTwoDecimals(s.stockValue)
                             : '—'}

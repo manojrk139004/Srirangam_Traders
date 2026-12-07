@@ -1021,7 +1021,7 @@ export default function BillingTab({
 
                       return (
                         <tr key={line.id}>
-                          <td>
+                          <td data-label="Room / Item" className="mobile-stack-cell">
                             <input
                               type="text"
                               aria-label="Room or item label"
@@ -1037,7 +1037,7 @@ export default function BillingTab({
                               }
                             />
                           </td>
-                          <td>
+                          <td data-label="Tile Size" className={line.isManual ? 'mobile-stack-cell' : undefined}>
                             {line.isManual ? (
                               <select
                                 aria-label="Manual item tile size"
@@ -1069,7 +1069,7 @@ export default function BillingTab({
                               </span>
                             )}
                           </td>
-                          <td>
+                          <td data-label="Tile Design" className="mobile-stack-cell">
                             <div className="autocomplete-wrap">
                               <input
                                 type="text"
@@ -1214,7 +1214,7 @@ export default function BillingTab({
                               )}
                             </div>
                           </td>
-                          <td className="num">
+                          <td className="num mobile-stack-cell" data-label="Boxes">
                             <input
                               type="text"
                               inputMode="numeric"
@@ -1236,7 +1236,7 @@ export default function BillingTab({
                           </td>
                           {!isEmployeeMode && (
                             <>
-                              <td className="num">
+                              <td className="num mobile-stack-cell" data-label="Rate / Box (₹)">
                                 <div className="price-input-wrap">
                                   <span className="price-prefix">₹</span>
                                   <input
@@ -1309,6 +1309,7 @@ export default function BillingTab({
                               </td>
                               <td
                                 className="num mono"
+                                data-label="Amount (₹)"
                                 style={{ fontWeight: 700, fontSize: '0.96rem' }}
                               >
                                 {lineAmount.gt(0)
@@ -1317,7 +1318,7 @@ export default function BillingTab({
                               </td>
                             </>
                           )}
-                          <td>
+                          <td data-label="Remove">
                             <button
                               type="button"
                               className="btn-icon"
@@ -1544,7 +1545,7 @@ export default function BillingTab({
             )}
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-primary mobile-full-btn"
               disabled={!canConfirm}
               onClick={handleConfirmAndDeduct}
             >
@@ -1593,11 +1594,11 @@ export default function BillingTab({
                     )
                     return (
                       <tr key={bill.id}>
-                        <td className="mono" style={{ fontWeight: 700 }}>
+                        <td className="mono" data-label="Invoice #" style={{ fontWeight: 700 }}>
                           {bill.invoiceNumber}
                         </td>
-                        <td className="mono">{bill.date}</td>
-                        <td>
+                        <td className="mono" data-label="Date">{bill.date}</td>
+                        <td data-label="Customer & Village">
                           <div style={{ fontWeight: 700 }}>
                             {bill.customerName}
                           </div>
@@ -1613,7 +1614,7 @@ export default function BillingTab({
                           </div>
                         </td>
                         {!isEmployeeMode && (
-                          <td>
+                          <td data-label="Payment">
                             <span className="cat-pill">{bill.paymentMode}</span>
                             {creditSt.isCreditBill && (
                               <div
@@ -1634,17 +1635,17 @@ export default function BillingTab({
                             )}
                           </td>
                         )}
-                        <td className="num mono" style={{ fontWeight: 700 }}>
+                        <td className="num mono" data-label="Boxes" style={{ fontWeight: 700 }}>
                           {bill.totalBoxes}
                         </td>
                         {!isEmployeeMode && (
-                          <td className="num mono" style={{ fontWeight: 700 }}>
+                          <td className="num mono" data-label="Grand Total" style={{ fontWeight: 700 }}>
                             {formatINRExactTwoDecimals(
                               parseNonNegativeDecimal(bill.grandTotal),
                             )}
                           </td>
                         )}
-                        <td className="num">
+                        <td className="num" data-label="Actions">
                           <div className="inv-row-actions">
                             {!isEmployeeMode && creditSt.isCreditBill && (
                               <button

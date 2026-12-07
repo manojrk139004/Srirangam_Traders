@@ -699,7 +699,7 @@ export default function ReturnsTab({
           <div className="inv-form-actions" style={{ marginTop: 14 }}>
             <button
               type="submit"
-              className="btn btn-primary"
+              className="btn btn-primary mobile-full-btn"
               disabled={!canConfirm}
             >
               <RotateCcw size={15} />
@@ -747,8 +747,8 @@ export default function ReturnsTab({
                   const retained = new Decimal(r.handlingRetainedTotal || '0')
                   return (
                     <tr key={r.id}>
-                      <td className="mono">{r.date}</td>
-                      <td>
+                      <td className="mono" data-label="Date">{r.date}</td>
+                      <td data-label="Tile Design & Size">
                         <div style={{ fontWeight: 700 }}>
                           {r.tileDesignName}
                         </div>
@@ -762,17 +762,17 @@ export default function ReturnsTab({
                           {r.tileSize}
                         </div>
                       </td>
-                      <td className="num mono" style={{ fontWeight: 700, color: 'var(--emerald)' }}>
+                      <td className="num mono" data-label="Boxes (+Stock)" style={{ fontWeight: 700, color: 'var(--emerald)' }}>
                         +{r.boxesReturned}
                       </td>
                       {!isEmployeeMode && (
                         <>
-                          <td className="num mono">
+                          <td className="num mono" data-label="Sold Rate">
                             {formatINRExactTwoDecimals(
                               parseNonNegativeDecimal(r.normalSellingRate),
                             )}
                           </td>
-                          <td className="num mono" style={{ fontWeight: 700 }}>
+                          <td className="num mono" data-label="Paid Back" style={{ fontWeight: 700 }}>
                             {formatINRExactTwoDecimals(
                               parseNonNegativeDecimal(r.amountReturnedTotal),
                             )}
@@ -791,6 +791,7 @@ export default function ReturnsTab({
                           </td>
                           <td
                             className="num mono"
+                            data-label="Retained Diff"
                             style={{
                               fontWeight: 700,
                               color: retained.gte(0)
@@ -803,7 +804,7 @@ export default function ReturnsTab({
                           </td>
                         </>
                       )}
-                      <td>
+                      <td data-label={isEmployeeMode ? 'Reason' : 'Reason / Mode'}>
                         {!isEmployeeMode && (
                           <span className="cat-pill">{r.refundMode}</span>
                         )}
@@ -818,7 +819,7 @@ export default function ReturnsTab({
                         </div>
                       </td>
                       {!isEmployeeMode && (
-                        <td className="num">
+                        <td className="num" data-label="Action">
                           <button
                             type="button"
                             className="btn-icon"
