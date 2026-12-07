@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from 'react'
 import {
   AlertTriangle,
+  CheckCircle2,
   Eye,
   EyeOff,
   Grid2x2,
@@ -8,6 +9,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  ShieldCheck,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 
@@ -43,61 +45,44 @@ export default function LoginScreen() {
   }
 
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '20px 16px',
-        background: 'var(--bg, #f4f1ec)',
-      }}
-    >
-      <div
-        className="card"
-        style={{
-          width: '100%',
-          maxWidth: 420,
-          margin: 0,
-          boxShadow: '0 14px 36px rgba(24, 24, 27, 0.1)',
-        }}
-      >
-        <div
-          style={{
-            padding: '24px 24px 18px',
-            borderBottom: '1px solid var(--border, #e5e0d8)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 14,
-          }}
-        >
-          <div className="brand-mark" style={{ flexShrink: 0 }}>
-            <Grid2x2 size={24} />
-          </div>
-          <div>
-            <h1
-              style={{
-                margin: 0,
-                fontSize: '1.22rem',
-                fontWeight: 800,
-                color: 'var(--ink, #1c1917)',
-              }}
-            >
-              Sri Rangam Traders
-            </h1>
-            <p
-              style={{
-                margin: '2px 0 0',
-                fontSize: '0.82rem',
-                color: 'var(--ink-muted, #57534e)',
-              }}
-            >
-              Pavagada · Tiles Showroom &amp; Godown
+    <div className="login-page">
+      <div className="login-shell">
+        <aside className="login-hero">
+          <div className="login-hero-top">
+            <div className="login-brand-row">
+              <div className="login-brand-mark">
+                <Grid2x2 size={24} />
+              </div>
+              <div>
+                <h1 className="login-brand-title">Sri Rangam Traders</h1>
+                <p className="login-brand-sub">
+                  Pavagada · Tiles Showroom &amp; Godown
+                </p>
+              </div>
+            </div>
+            <p className="login-hero-tagline">
+              Smart showroom billing, room &amp; bathroom tile estimation, live
+              godown stock, and instant owner approvals.
             </p>
           </div>
-        </div>
 
-        <div className="card-body" style={{ padding: 24 }}>
+          <ul className="login-hero-features">
+            <li>
+              <CheckCircle2 size={16} />
+              <span>Real-time stock sync across counter &amp; mobile</span>
+            </li>
+            <li>
+              <CheckCircle2 size={16} />
+              <span>Room, skirting &amp; 4-wall bathroom calculators</span>
+            </li>
+            <li>
+              <ShieldCheck size={16} />
+              <span>Role-secured Owner &amp; Counter Staff access</span>
+            </li>
+          </ul>
+        </aside>
+
+        <div className="login-form-panel">
           {!isConfigured && (
             <div
               role="alert"

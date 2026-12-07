@@ -1339,19 +1339,13 @@ export default function App() {
                 </button>
               </>
             )}
-            <div className="topbar-role-pill">
+            <div className="topbar-user-pill" title={user.email || displayName || ''}>
               <span
-                style={{
-                  fontWeight: 700,
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.04em',
-                  color: isOwner ? '#fde68a' : '#bae6fd',
-                }}
-              >
-                {isOwner ? 'Owner' : 'Employee'}
-              </span>
-              <span className="desktop-only" style={{ opacity: 0.9 }}>
-                {displayName || user.email}
+                className={`topbar-user-dot ${isOwner ? 'is-owner' : 'is-staff'}`}
+                aria-hidden="true"
+              />
+              <span className="topbar-user-email">
+                {user.email || displayName}
               </span>
             </div>
             <button
