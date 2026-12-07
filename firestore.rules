@@ -94,14 +94,18 @@ service cloud.firestore {
       allow update: if isOwner() || (
         isEmployee() &&
         resource.data.createdByUid == request.auth.uid &&
-        resource.data.status in ['draft', 'pending_approval', 'rejected'] &&
-        request.resource.data.status in ['draft', 'pending_approval'] &&
-        request.resource.data.createdByUid == resource.data.createdByUid
+        request.resource.data.createdByUid == resource.data.createdByUid && (
+          (resource.data.status in ['draft', 'pending_approval', 'rejected'] &&
+           request.resource.data.status in ['draft', 'pending_approval']) ||
+          (resource.data.status == 'reviewed_can_proceed' &&
+           resource.data.requiresOwnerApproval == false &&
+           request.resource.data.status == 'approved')
+        )
       );
       allow delete: if isOwner() || (
         isEmployee() &&
         resource.data.createdByUid == request.auth.uid &&
-        resource.data.status in ['draft', 'pending_approval']
+        resource.data.status in ['draft', 'pending_approval', 'rejected', 'reviewed_can_proceed']
       );
     }
 

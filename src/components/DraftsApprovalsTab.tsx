@@ -136,7 +136,6 @@ function DraftSummaryHeader({
 
         <div className="draft-card-right-group">
           <span className="draft-card-total mono">
-            ₹
             {formatINRExactTwoDecimals(
               parseNonNegativeDecimal(draft.finalTotal),
             )}
@@ -295,23 +294,19 @@ function DraftDetailBody({
             <span className="draft-meta-val">{draft.villageSite}</span>
           </div>
         )}
-        {!isEmployeeMode && (
-          <div>
-            <span className="draft-meta-label">Final Total</span>
-            <span className="draft-meta-val mono">
-              ₹
-              {formatINRExactTwoDecimals(
-                parseNonNegativeDecimal(draft.finalTotal),
-              )}
-            </span>
-          </div>
-        )}
+        <div>
+          <span className="draft-meta-label">Final Total</span>
+          <span className="draft-meta-val mono">
+            {formatINRExactTwoDecimals(
+              parseNonNegativeDecimal(draft.finalTotal),
+            )}
+          </span>
+        </div>
         {draft.paymentMode === 'Credit / Balance' &&
           parseNonNegativeDecimal(draft.amountPaidInitial).gt(0) && (
             <div>
               <span className="draft-meta-label">Initial Paid</span>
               <span className="draft-meta-val mono">
-                ₹
                 {formatINRExactTwoDecimals(
                   parseNonNegativeDecimal(draft.amountPaidInitial),
                 )}
@@ -349,12 +344,12 @@ function DraftDetailBody({
                 <div className="draft-item-main">
                   <span className="draft-item-name">{displayTitle}</span>
                   <span className="draft-item-sub">
-                    {item.tileSize} · {qty} {qty === 1 ? 'box' : 'boxes'} × ₹
+                    {item.tileSize} · {qty} {qty === 1 ? 'box' : 'boxes'} ×{' '}
                     {formatINRExactTwoDecimals(rate)}
                   </span>
                 </div>
                 <div className="draft-item-total mono">
-                  ₹{formatINRExactTwoDecimals(lineTotal)}
+                  {formatINRExactTwoDecimals(lineTotal)}
                 </div>
               </div>
             )
@@ -468,19 +463,19 @@ function DraftDetailBody({
             <div>
               <span className="draft-meta-label">Listed Subtotal</span>
               <span className="draft-meta-val mono">
-                ₹{formatINRExactTwoDecimals(profitEval.calculatedSubtotal)}
+                {formatINRExactTwoDecimals(profitEval.calculatedSubtotal)}
               </span>
             </div>
             <div>
               <span className="draft-meta-label">Factory Cost</span>
               <span className="draft-meta-val mono">
-                ₹{formatINRExactTwoDecimals(profitEval.totalFactoryCost)}
+                {formatINRExactTwoDecimals(profitEval.totalFactoryCost)}
               </span>
             </div>
             <div>
               <span className="draft-meta-label">Net Profit</span>
               <span className="draft-meta-val mono">
-                ₹{formatINRExactTwoDecimals(profitEval.totalNetProfit)}
+                {formatINRExactTwoDecimals(profitEval.totalNetProfit)}
               </span>
             </div>
             <div>
