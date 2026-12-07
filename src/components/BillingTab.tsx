@@ -1722,7 +1722,11 @@ export default function BillingTab({
                 onClick={handleSaveDraftBill}
               >
                 <Save size={16} />
-                {savingDraft ? 'Saving Draft…' : 'Save as Draft & Notify Owner'}
+                {savingDraft
+                  ? 'Saving Draft…'
+                  : isEmployeeMode
+                    ? 'Save as Draft & Notify Owner'
+                    : 'Save as Draft'}
               </button>
             )}
             {isLockedForEmployee ? (

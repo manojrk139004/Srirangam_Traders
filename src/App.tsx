@@ -1094,9 +1094,11 @@ export default function App() {
     handleResetBillDraft()
     showBackupMsg(
       'ok',
-      record.requiresOwnerApproval
+      record.requiresOwnerApproval && isEmployee
         ? `Sent "${record.customerName}" for Owner approval.`
-        : `Saved draft for "${record.customerName}" & notified Owner.`,
+        : isEmployee
+          ? `Saved draft for "${record.customerName}" & notified Owner.`
+          : `Saved draft for "${record.customerName}".`,
     )
     setActiveTab('drafts')
   }
@@ -1244,6 +1246,63 @@ export default function App() {
     () => inventory.filter((i) => i.boxes < 20).length,
     [inventory],
   )
+
+  // Enrich Employee-created / Draft-approved bills with Owner's live factoryRate cost & profit
+  const ownerEnrichedBills = useMemo(() => {
+    if (!isOwner || inventory.length === 0) return savedBills
+    const invById = new Map<string, InventoryItem>()
+    for (const item of inventory) {
+      invById.set(item.id, item)
+    }
+    return savedBills.map((bill) => {
+      if (
+        bill.totalFactoryCost !== undefined &&
+        bill.netProfit !== undefined &&
+        Number(bill.totalFactoryCost) > 0
+      ) {
+        return bill
+      }
+      let totalCost = 0
+      let hasCosted = false
+      for (const line of bill.items) {
+        const netBoxes = Math.max(
+          0,
+          (line.soldBoxes ?? line.boxes ?? 0) - (line.returnedBoxes ?? 0),
+        )
+        if (netBoxes <= 0) continue
+        let inv = line.inventoryItemId
+          ? invById.get(line.inventoryItemId)
+          : undefined
+        if (!inv && line.tileDesignName) {
+          const targetName = line.tileDesignName.trim().toLowerCase()
+          const targetSize = (line.tileSize || '').trim().toLowerCase()
+          for (const c of invById.values()) {
+            if (
+              c.name.trim().toLowerCase() === targetName &&
+              (!targetSize || c.size.trim().toLowerCase() === targetSize)
+            ) {
+              inv = c
+              break
+            }
+          }
+        }
+        const fRate = Number(inv?.factoryRate ?? 0)
+        if (Number.isFinite(fRate) && fRate > 0) {
+          hasCosted = true
+          totalCost += fRate * netBoxes
+        }
+      }
+      if (!hasCosted || totalCost <= 0) return bill
+      const rev = Number(bill.grandTotal) || 0
+      const net = rev - totalCost
+      return {
+        ...bill,
+        totalFactoryCost: totalCost.toFixed(2),
+        netProfit: net.toFixed(2),
+        netProfitPct: rev > 0 ? ((net / rev) * 100).toFixed(2) : '0.00',
+      }
+    })
+  }, [isOwner, savedBills, inventory])
 
   if (authLoading) {
     return (
@@ -1506,7 +1565,7 @@ export default function App() {
           <>
             <HomeTab
               inventory={inventory}
-              bills={savedBills}
+              bills={ownerEnrichedBills}
               employees={employees}
               expenses={expenses}
               tileReturns={tileReturns}
@@ -2130,7 +2189,7 @@ export default function App() {
             onChangeEmployees={handleChangeEmployees}
             expenses={expenses}
             onChangeExpenses={handleChangeExpenses}
-            bills={savedBills}
+            bills={ownerEnrichedBills}
             inventory={inventory}
             tileReturns={tileReturns}
             todayDate={todayISO()}
@@ -2139,7 +2198,7 @@ export default function App() {
 
         {isOwner && activeTab === 'summary' && (
           <BillSummaryTab
-            bills={savedBills}
+            bills={ownerEnrichedBills}
             inventory={inventory}
             employees={employees}
             expenses={expenses}
