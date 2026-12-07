@@ -1,7 +1,6 @@
 import { type FormEvent, useState } from 'react'
 import {
   AlertTriangle,
-  CheckCircle2,
   Eye,
   EyeOff,
   Grid2x2,
@@ -9,7 +8,6 @@ import {
   Lock,
   LogOut,
   Mail,
-  ShieldCheck,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 
@@ -46,41 +44,18 @@ export default function LoginScreen() {
 
   return (
     <div className="login-page">
-      <div className="login-shell">
-        <aside className="login-hero">
-          <div className="login-hero-top">
-            <div className="login-brand-row">
-              <div className="login-brand-mark">
-                <Grid2x2 size={24} />
-              </div>
-              <div>
-                <h1 className="login-brand-title">Sri Rangam Traders</h1>
-                <p className="login-brand-sub">
-                  Pavagada · Tiles Showroom &amp; Godown
-                </p>
-              </div>
-            </div>
-            <p className="login-hero-tagline">
-              Smart showroom billing, room &amp; bathroom tile estimation, live
-              godown stock, and instant owner approvals.
+      <div className="login-shell-single">
+        <div className="login-top-brand">
+          <div className="login-brand-mark">
+            <Grid2x2 size={24} />
+          </div>
+          <div>
+            <h1 className="login-big-title">SRI RANGAM TRADERS</h1>
+            <p className="login-brand-sub-light">
+              Pavagada · Tiles Showroom &amp; Sanitary Store
             </p>
           </div>
-
-          <ul className="login-hero-features">
-            <li>
-              <CheckCircle2 size={16} />
-              <span>Real-time stock sync across counter &amp; mobile</span>
-            </li>
-            <li>
-              <CheckCircle2 size={16} />
-              <span>Room, skirting &amp; 4-wall bathroom calculators</span>
-            </li>
-            <li>
-              <ShieldCheck size={16} />
-              <span>Role-secured Owner &amp; Counter Staff access</span>
-            </li>
-          </ul>
-        </aside>
+        </div>
 
         <div className="login-form-panel">
           {!isConfigured && (
