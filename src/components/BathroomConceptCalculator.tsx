@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import Decimal from 'decimal.js'
 import { ArrowRight, Copy, RotateCcw, X } from 'lucide-react'
 import {
   type BathroomCalculation,
@@ -16,7 +17,11 @@ import {
   type TileLayerKey,
   WALL_TILE_SQFT,
 } from '../lib/bathroomCalculator'
-import { formatINRExactTwoDecimals } from '../lib/tileCalculator'
+import { STANDARD_TILE_SIZES } from '../lib/inventoryStore'
+import {
+  formatINRExactTwoDecimals,
+  parseNonNegativeDecimal,
+} from '../lib/tileCalculator'
 
 export interface LinkedBathroomSpec {
   roomId: string
@@ -31,11 +36,17 @@ export interface BathroomSelectionSignal {
   nonce: number
 }
 
+export interface BathroomLayerSpec {
+  tileSize: string
+  boxRate: string
+}
+
 export interface CalculatedBathroomPayload {
   roomId?: string
   label: string
   state: BathroomState
   calc: BathroomCalculation
+  layerSpecs?: Partial<Record<TileLayerKey | 'floor', BathroomLayerSpec>>
 }
 
 interface BathroomConceptCalculatorProps {
@@ -82,8 +93,11 @@ export default function BathroomConceptCalculator({
   const [activeRoomId, setActiveRoomId] = useState<string>('')
   const [resetModalOpen, setResetModalOpen] = useState(false)
   const [toastMsg, setToastMsg] = useState('')
-  const [includeAllFromEstimate, setIncludeAllFromEstimate] = useState(true)
+  const [includeAllFromEstimate, setIncludeAllFromEstimate] = useState(false)
   const [bannerDismissed, setBannerDismissed] = useState(false)
+  const [layerSpecsByRoom, setLayerSpecsByRoom] = useState<
+    Record<string, Partial<Record<TileLayerKey | 'floor', BathroomLayerSpec>>>
+  >({})
 
   // Keep per-bathroom states initialized & synced with Room Estimate dimensions
   useEffect(() => {
@@ -128,7 +142,7 @@ export default function BathroomConceptCalculator({
   useEffect(() => {
     if (!selectionSignal) return
     setActiveRoomId(selectionSignal.bathroomId)
-    setIncludeAllFromEstimate(true)
+    setIncludeAllFromEstimate(false)
     setBannerDismissed(false)
   }, [selectionSignal?.nonce])
 
@@ -184,6 +198,53 @@ export default function BathroomConceptCalculator({
     [linkedBathroomSummaries],
   )
 
+  function getRoomKey(roomId?: string): string {
+    return roomId || '__standalone__'
+  }
+
+  function getLayerSpec(
+    roomKey: string,
+    layerKey: TileLayerKey | 'floor',
+    fallbackRate: string,
+  ): BathroomLayerSpec {
+    const saved = layerSpecsByRoom[roomKey]?.[layerKey]
+    const defaultSize = layerKey === 'floor' ? '1 × 1 ft' : '1 × 1.5 ft'
+    return {
+      tileSize: saved?.tileSize ?? defaultSize,
+      boxRate: saved?.boxRate ?? fallbackRate,
+    }
+  }
+
+  function updateActiveLayerSpec(
+    layerKey: TileLayerKey | 'floor',
+    patch: Partial<BathroomLayerSpec>,
+  ) {
+    const rKey = getRoomKey(activeLinkedRoom?.roomId)
+    const current = getLayerSpec(rKey, layerKey, state.boxRate)
+    setLayerSpecsByRoom((prev) => ({
+      ...prev,
+      [rKey]: {
+        ...(prev[rKey] ?? {}),
+        [layerKey]: {
+          ...current,
+          ...patch,
+        },
+      },
+    }))
+  }
+
+  function buildFullLayerSpecs(
+    roomKey: string,
+    fallbackRate: string,
+  ): Partial<Record<TileLayerKey | 'floor', BathroomLayerSpec>> {
+    const specs: Partial<Record<TileLayerKey | 'floor', BathroomLayerSpec>> = {}
+    for (const key of LAYER_ORDER) {
+      specs[key] = getLayerSpec(roomKey, key, fallbackRate)
+    }
+    specs.floor = getLayerSpec(roomKey, 'floor', fallbackRate)
+    return specs
+  }
+
   function handleProceedClick() {
     if (linkedBathrooms.length > 0 && includeAllFromEstimate) {
       const payloads: CalculatedBathroomPayload[] = linkedBathroomSummaries.map(
@@ -192,6 +253,10 @@ export default function BathroomConceptCalculator({
           label: b.spec.roomName,
           state: b.state,
           calc: b.calc,
+          layerSpecs: buildFullLayerSpecs(
+            getRoomKey(b.spec.roomId),
+            b.state.boxRate,
+          ),
         }),
       )
       onProceedToBilling(payloads, otherRoomsCount > 0)
@@ -205,6 +270,10 @@ export default function BathroomConceptCalculator({
           label: activeLinkedRoom?.roomName || 'Bathroom',
           state,
           calc,
+          layerSpecs: buildFullLayerSpecs(
+            getRoomKey(activeLinkedRoom?.roomId),
+            state.boxRate,
+          ),
         },
       ],
       false,
@@ -1127,6 +1196,11 @@ export default function BathroomConceptCalculator({
                 const cat = calc.categoryStats[key]
                 const info = TILE_LAYERS[key]
                 if (cat.rows.length === 0) return null
+                const spec = getLayerSpec(
+                  getRoomKey(activeLinkedRoom?.roomId),
+                  key,
+                  state.boxRate,
+                )
                 return (
                   <div key={key} className="bath-cat-card">
                     <div className="bath-cat-top">
@@ -1172,11 +1246,74 @@ export default function BathroomConceptCalculator({
                         </strong>
                       </div>
                     </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr',
+                        gap: 8,
+                        marginTop: 10,
+                        paddingTop: 10,
+                        borderTop: '1px solid var(--border)',
+                      }}
+                    >
+                      <div>
+                        <label
+                          className="field-label"
+                          htmlFor={`bath-layer-size-${key}`}
+                        >
+                          Tile Size
+                        </label>
+                        <select
+                          id={`bath-layer-size-${key}`}
+                          value={spec.tileSize}
+                          onChange={(e) =>
+                            updateActiveLayerSpec(key, {
+                              tileSize: e.target.value,
+                            })
+                          }
+                        >
+                          {STANDARD_TILE_SIZES.map((sz) => (
+                            <option key={sz} value={sz}>
+                              {sz}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label
+                          className="field-label"
+                          htmlFor={`bath-layer-rate-${key}`}
+                        >
+                          Rate / Box (₹)
+                        </label>
+                        <input
+                          id={`bath-layer-rate-${key}`}
+                          type="text"
+                          inputMode="decimal"
+                          className="mono"
+                          placeholder={state.boxRate || '0'}
+                          value={spec.boxRate}
+                          onChange={(e) => {
+                            const clean = sanitizeDecimal(e.target.value)
+                            if (clean !== null) {
+                              updateActiveLayerSpec(key, { boxRate: clean })
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
                   </div>
                 )
               })}
 
-              {calc.floorResult && (
+              {calc.floorResult && (() => {
+                const floorSpec = getLayerSpec(
+                  getRoomKey(activeLinkedRoom?.roomId),
+                  'floor',
+                  state.boxRate,
+                )
+                return (
                 <div
                   className="bath-cat-card"
                   style={{ borderColor: 'var(--accent)' }}
@@ -1192,7 +1329,7 @@ export default function BathroomConceptCalculator({
                       />
                       <div>
                         <div className="bath-cat-name">
-                          Anti-Skid Floor (1×1 ft)
+                          Anti-Skid Floor ({floorSpec.tileSize})
                         </div>
                         <div className="bath-cat-rows-tag">
                           {state.floorLength || 0}×{state.floorBreadth || 0} ft
@@ -1231,8 +1368,66 @@ export default function BathroomConceptCalculator({
                       </strong>
                     </div>
                   </div>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 1fr',
+                      gap: 8,
+                      marginTop: 10,
+                      paddingTop: 10,
+                      borderTop: '1px solid var(--border)',
+                    }}
+                  >
+                    <div>
+                      <label
+                        className="field-label"
+                        htmlFor="bath-layer-size-floor"
+                      >
+                        Floor Tile Size
+                      </label>
+                      <select
+                        id="bath-layer-size-floor"
+                        value={floorSpec.tileSize}
+                        onChange={(e) =>
+                          updateActiveLayerSpec('floor', {
+                            tileSize: e.target.value,
+                          })
+                        }
+                      >
+                        {STANDARD_TILE_SIZES.map((sz) => (
+                          <option key={sz} value={sz}>
+                            {sz}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        className="field-label"
+                        htmlFor="bath-layer-rate-floor"
+                      >
+                        Floor Rate / Box (₹)
+                      </label>
+                      <input
+                        id="bath-layer-rate-floor"
+                        type="text"
+                        inputMode="decimal"
+                        className="mono"
+                        placeholder={state.boxRate || '0'}
+                        value={floorSpec.boxRate}
+                        onChange={(e) => {
+                          const clean = sanitizeDecimal(e.target.value)
+                          if (clean !== null) {
+                            updateActiveLayerSpec('floor', { boxRate: clean })
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
                 </div>
-              )}
+                )
+              })()}
             </div>
 
             <div className="bath-quote-footer">
@@ -1285,7 +1480,28 @@ export default function BathroomConceptCalculator({
                 </div>
               </div>
 
-              {calc.hasAnyRate && (
+              {(() => {
+                const rKey = getRoomKey(activeLinkedRoom?.roomId)
+                let perLayerTotal = new Decimal(0)
+                let hasAnyLayerRate = false
+                for (const key of LAYER_ORDER) {
+                  const cat = calc.categoryStats[key]
+                  if (cat.rows.length === 0 || cat.boxesNeeded <= 0) continue
+                  const rStr = getLayerSpec(rKey, key, state.boxRate).boxRate
+                  const rDec = parseNonNegativeDecimal(rStr || state.boxRate)
+                  if (rDec.gt(0)) hasAnyLayerRate = true
+                  perLayerTotal = perLayerTotal.plus(rDec.times(cat.boxesNeeded))
+                }
+                if (calc.floorResult && calc.floorResult.boxesNeeded > 0) {
+                  const fStr = getLayerSpec(rKey, 'floor', state.boxRate).boxRate
+                  const fDec = parseNonNegativeDecimal(fStr || state.boxRate)
+                  if (fDec.gt(0)) hasAnyLayerRate = true
+                  perLayerTotal = perLayerTotal.plus(
+                    fDec.times(calc.floorResult.boxesNeeded),
+                  )
+                }
+                if (!hasAnyLayerRate) return null
+                return (
                 <div className="bath-grand-price-bar">
                   <div>
                     <div
@@ -1304,8 +1520,7 @@ export default function BathroomConceptCalculator({
                         color: 'var(--ink-subtle)',
                       }}
                     >
-                      {calc.grandTotalBoxes} boxes ×{' '}
-                      {formatINRExactTwoDecimals(calc.boxRate)}/box
+                      {calc.grandTotalBoxes} boxes (per-layer rates applied)
                     </div>
                   </div>
                   <div
@@ -1316,10 +1531,11 @@ export default function BathroomConceptCalculator({
                       color: 'var(--accent-hover)',
                     }}
                   >
-                    {formatINRExactTwoDecimals(calc.grandRupees)}
+                    {formatINRExactTwoDecimals(perLayerTotal)}
                   </div>
                 </div>
-              )}
+                )
+              })()}
 
               <button
                 type="button"

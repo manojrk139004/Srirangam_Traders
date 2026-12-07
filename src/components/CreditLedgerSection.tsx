@@ -6,15 +6,28 @@ import {
   CheckCircle2,
   Clock,
   IndianRupee,
+  Pencil,
   Phone,
+  RotateCcw,
   X,
 } from 'lucide-react'
 import { computeCreditLedger } from '../lib/billAnalytics'
-import { getBillCreditStatus, type SavedBill } from '../lib/inventoryStore'
+import {
+  getBillCreditStatus,
+  normalizeCreditPersonKey,
+  type SavedBill,
+} from '../lib/inventoryStore'
 import {
   formatINRExactTwoDecimals,
   parseNonNegativeDecimal,
 } from '../lib/tileCalculator'
+
+export interface CustomerMasterRecord {
+  id: string
+  name: string
+  phone: string
+  villageSite?: string
+}
 
 interface CreditLedgerSectionProps {
   bills: SavedBill[]
@@ -32,12 +45,53 @@ interface CreditLedgerSectionProps {
   title?: string
   displayPart?: 'both' | 'reminders-only' | 'table-only'
   onQuickOpenPerson?: (personKey: string) => void
+  isEmployeeMode?: boolean
+  customerAdvances?: Record<string, string>
+  onRecordCustomerAdvance?: (
+    personKey: string,
+    amount: string,
+    date: string,
+    mode: 'Cash' | 'UPI',
+    note?: string,
+  ) => void
+  onEditCreditPayment?: (
+    billId: string,
+    paymentId: string,
+    updated: { amount: string; date: string; mode: 'Cash' | 'UPI'; note?: string },
+    auditReason: string,
+  ) => void
+  onReverseCreditPayment?: (
+    billId: string,
+    paymentId: string,
+    auditReason: string,
+  ) => void
+  customers?: CustomerMasterRecord[]
+  onUpdateCustomer?: (
+    customerId: string,
+    updates: { name?: string; phone?: string; villageSite?: string },
+  ) => void
+}
+
+interface InstallmentAuditEntry {
+  id: string
+  timestamp: string
+  personKey: string
+  action: 'Edited' | 'Reversed'
+  invoiceNumber: string
+  detail: string
+  reason: string
 }
 
 function sanitizeDecimal(raw: string): string | null {
   if (raw === '') return ''
   if (/^\d*\.?\d{0,2}$/.test(raw)) return raw
   return null
+}
+
+function normalizeDecimalOnBlur(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  return parseNonNegativeDecimal(trimmed).toFixed(2)
 }
 
 export default function CreditLedgerSection({
@@ -50,6 +104,13 @@ export default function CreditLedgerSection({
   title = 'Customer Credit Ledger & 7-Day Reminders',
   displayPart = 'both',
   onQuickOpenPerson,
+  isEmployeeMode = false,
+  customerAdvances,
+  onRecordCustomerAdvance,
+  onEditCreditPayment,
+  onReverseCreditPayment,
+  customers = [],
+  onUpdateCustomer,
 }: CreditLedgerSectionProps) {
   const [filterMode, setFilterMode] = useState<'pending' | 'due' | 'all'>('pending')
   const [activePersonKey, setActivePersonKey] = useState<string | null>(null)
@@ -58,6 +119,32 @@ export default function CreditLedgerSection({
   const [payMode, setPayMode] = useState<'Cash' | 'UPI'>('Cash')
   const [payNote, setPayNote] = useState('')
   const [justPaidNote, setJustPaidNote] = useState('')
+  const [localAdvances, setLocalAdvances] = useState<Record<string, Decimal>>({})
+  const [auditLog, setAuditLog] = useState<InstallmentAuditEntry[]>([])
+  const [editingInstallment, setEditingInstallment] = useState<{
+    billId: string
+    invoiceNumber: string
+    paymentId: string
+    amount: string
+    date: string
+    mode: 'Cash' | 'UPI'
+    note: string
+    auditReason: string
+  } | null>(null)
+  const [reversingInstallment, setReversingInstallment] = useState<{
+    billId: string
+    invoiceNumber: string
+    paymentId: string
+    amount: string
+    date: string
+    auditReason: string
+  } | null>(null)
+  const [editingCustomer, setEditingCustomer] = useState<{
+    customerId: string
+    name: string
+    phone: string
+    villageSite: string
+  } | null>(null)
 
   const creditData = useMemo(
     () => computeCreditLedger(bills, referenceDate),
@@ -82,6 +169,32 @@ export default function CreditLedgerSection({
     [creditData.creditLedger, activePersonKey],
   )
 
+  const activeCustomerMaster = useMemo(() => {
+    if (!activePerson || customers.length === 0) return null
+    const billWithCustomerId = activePerson.bills.find(
+      (b) => (b as SavedBill & { customerId?: string }).customerId,
+    ) as (SavedBill & { customerId?: string }) | undefined
+    if (billWithCustomerId?.customerId) {
+      const byId = customers.find((c) => c.id === billWithCustomerId.customerId)
+      if (byId) return byId
+    }
+    return (
+      customers.find(
+        (c) =>
+          normalizeCreditPersonKey(c.name, c.phone) === activePerson.personKey ||
+          c.name.trim().toLowerCase() ===
+            activePerson.customerName.trim().toLowerCase(),
+      ) ?? null
+    )
+  }, [activePerson, customers])
+
+  function getAdvanceBalance(personKey: string): Decimal {
+    const ext = customerAdvances?.[personKey]
+    const extDec = ext ? parseNonNegativeDecimal(ext) : new Decimal(0)
+    const locDec = localAdvances[personKey] ?? new Decimal(0)
+    return extDec.gt(0) ? extDec : locDec
+  }
+
   const filteredPeople = useMemo(() => {
     return creditData.creditLedger.filter((p) => {
       if (filterMode === 'pending') return p.totalPending.gt(0)
@@ -97,28 +210,131 @@ export default function CreditLedgerSection({
     setPayMode('Cash')
     setPayNote('')
     setJustPaidNote('')
+    setEditingInstallment(null)
+    setReversingInstallment(null)
+    setEditingCustomer(null)
   }
 
   function handleSavePayment() {
     if (!activePerson) return
     const payDec = parseNonNegativeDecimal(payAmount)
-    if (payDec.lte(0) || payDec.gt(activePerson.totalPending)) return
-    const remainingAfter = activePerson.totalPending.minus(payDec)
+    if (payDec.lte(0)) return
 
-    onRecordPayment(
-      activePerson.personKey,
-      payDec.toFixed(2),
-      payDate || referenceDate,
-      payMode,
-      payNote,
+    const appliedDec = Decimal.min(payDec, activePerson.totalPending)
+    const excessAdvanceDec = Decimal.max(
+      0,
+      payDec.minus(activePerson.totalPending),
     )
+    const remainingAfter = Decimal.max(
+      0,
+      activePerson.totalPending.minus(appliedDec),
+    )
+
+    if (appliedDec.gt(0)) {
+      onRecordPayment(
+        activePerson.personKey,
+        appliedDec.toFixed(2),
+        payDate || referenceDate,
+        payMode,
+        payNote,
+      )
+    }
+
+    if (excessAdvanceDec.gt(0)) {
+      if (onRecordCustomerAdvance) {
+        onRecordCustomerAdvance(
+          activePerson.personKey,
+          excessAdvanceDec.toFixed(2),
+          payDate || referenceDate,
+          payMode,
+          payNote || 'Excess credit payment recorded as Customer Advance',
+        )
+      } else {
+        setLocalAdvances((prev) => ({
+          ...prev,
+          [activePerson.personKey]: (
+            prev[activePerson.personKey] ?? new Decimal(0)
+          ).plus(excessAdvanceDec),
+        }))
+      }
+    }
+
     setPayAmount('')
     setPayNote('')
-    setJustPaidNote(
-      remainingAfter.lte(0)
-        ? `Recorded ${formatINRExactTwoDecimals(payDec)} (${payMode}) — Account Fully Settled!`
-        : `Recorded ${formatINRExactTwoDecimals(payDec)} (${payMode}) · Still Pending: ${formatINRExactTwoDecimals(remainingAfter)}`,
+    if (excessAdvanceDec.gt(0)) {
+      setJustPaidNote(
+        `Applied ${formatINRExactTwoDecimals(appliedDec)} (${payMode}) to settle bills · Leftover ${formatINRExactTwoDecimals(excessAdvanceDec)} recorded as Customer Advance!`,
+      )
+    } else {
+      setJustPaidNote(
+        remainingAfter.lte(0)
+          ? `Recorded ${formatINRExactTwoDecimals(appliedDec)} (${payMode}) — Account Fully Settled!`
+          : `Recorded ${formatINRExactTwoDecimals(appliedDec)} (${payMode}) · Still Pending: ${formatINRExactTwoDecimals(remainingAfter)}`,
+      )
+    }
+  }
+
+  function handleConfirmEditInstallment() {
+    if (!activePerson || !editingInstallment || isEmployeeMode) return
+    const newAmt = parseNonNegativeDecimal(editingInstallment.amount)
+    if (newAmt.lte(0) || !editingInstallment.auditReason.trim()) return
+
+    onEditCreditPayment?.(
+      editingInstallment.billId,
+      editingInstallment.paymentId,
+      {
+        amount: newAmt.toFixed(2),
+        date: editingInstallment.date || referenceDate,
+        mode: editingInstallment.mode,
+        note: editingInstallment.note.trim() || undefined,
+      },
+      editingInstallment.auditReason.trim(),
     )
+
+    setAuditLog((prev) => [
+      {
+        id: `aud-${Date.now()}`,
+        timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        personKey: activePerson.personKey,
+        action: 'Edited',
+        invoiceNumber: editingInstallment.invoiceNumber,
+        detail: `Updated to ${formatINRExactTwoDecimals(newAmt)} (${editingInstallment.mode}, ${editingInstallment.date})`,
+        reason: editingInstallment.auditReason.trim(),
+      },
+      ...prev,
+    ])
+    setJustPaidNote(
+      `Edited installment on ${editingInstallment.invoiceNumber} (Audit logged).`,
+    )
+    setEditingInstallment(null)
+  }
+
+  function handleConfirmReverseInstallment() {
+    if (!activePerson || !reversingInstallment || isEmployeeMode) return
+    if (!reversingInstallment.auditReason.trim()) return
+
+    onReverseCreditPayment?.(
+      reversingInstallment.billId,
+      reversingInstallment.paymentId,
+      reversingInstallment.auditReason.trim(),
+    )
+
+    setAuditLog((prev) => [
+      {
+        id: `aud-${Date.now()}`,
+        timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        personKey: activePerson.personKey,
+        action: 'Reversed',
+        invoiceNumber: reversingInstallment.invoiceNumber,
+        detail: `Reversed ${formatINRExactTwoDecimals(parseNonNegativeDecimal(reversingInstallment.amount))} (${reversingInstallment.date})`,
+        reason: reversingInstallment.auditReason.trim(),
+      },
+      ...prev,
+    ])
+    setJustPaidNote(
+      `Reversed installment on ${reversingInstallment.invoiceNumber} (Audit logged).`,
+    )
+    setReversingInstallment(null)
   }
 
   if (creditData.creditLedger.length === 0) {
@@ -126,12 +342,18 @@ export default function CreditLedgerSection({
   }
 
   const typedPayDec = parseNonNegativeDecimal(payAmount)
-  const isOverpay = Boolean(
-    activePerson && typedPayDec.gt(activePerson.totalPending),
-  )
+  const excessAdvancePreview = activePerson
+    ? Decimal.max(0, typedPayDec.minus(activePerson.totalPending))
+    : new Decimal(0)
   const previewPendingAfter = activePerson
     ? Decimal.max(0, activePerson.totalPending.minus(typedPayDec))
     : null
+  const activeAdvanceBalance = activePerson
+    ? getAdvanceBalance(activePerson.personKey)
+    : new Decimal(0)
+  const activePersonAuditLog = activePerson
+    ? auditLog.filter((a) => a.personKey === activePerson.personKey)
+    : []
 
   const showReminders = displayPart === 'both' || displayPart === 'reminders-only'
   const showTable = displayPart === 'both' || displayPart === 'table-only'
@@ -335,6 +557,20 @@ export default function CreditLedgerSection({
                           {p.totalCreditBills === 1 ? 'bill' : 'bills'}
                           {p.lastPaymentDate &&
                             ` · Last paid ${p.lastPaymentDate}`}
+                          {getAdvanceBalance(p.personKey).gt(0) && (
+                            <span
+                              style={{
+                                marginLeft: 6,
+                                color: 'var(--emerald)',
+                                fontWeight: 700,
+                              }}
+                            >
+                              · Advance:{' '}
+                              {formatINRExactTwoDecimals(
+                                getAdvanceBalance(p.personKey),
+                              )}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="num mono">
@@ -413,17 +649,40 @@ export default function CreditLedgerSection({
               <div>
                 <div className="bill-modal-tag">
                   Customer Credit Khata / Ledger
+                  {activeCustomerMaster ? ` · ID: ${activeCustomerMaster.id}` : ''}
                 </div>
                 <h3 id="ledger-modal-title" style={{ margin: '4px 0 0' }}>
-                  {activePerson.customerName}
+                  {activeCustomerMaster?.name || activePerson.customerName}
                 </h3>
                 <div
                   className="mono"
                   style={{ fontSize: '0.8rem', color: 'var(--ink-muted)' }}
                 >
-                  {[activePerson.customerPhone, activePerson.villageSite]
+                  {[
+                    activeCustomerMaster?.phone ?? activePerson.customerPhone,
+                    activeCustomerMaster?.villageSite ?? activePerson.villageSite,
+                  ]
                     .filter(Boolean)
                     .join(' · ') || 'Counter Credit Account'}
+                  {!isEmployeeMode &&
+                    activeCustomerMaster &&
+                    onUpdateCustomer && (
+                      <button
+                        type="button"
+                        className="link-reset-btn"
+                        style={{ marginLeft: 10 }}
+                        onClick={() =>
+                          setEditingCustomer({
+                            customerId: activeCustomerMaster.id,
+                            name: activeCustomerMaster.name,
+                            phone: activeCustomerMaster.phone,
+                            villageSite: activeCustomerMaster.villageSite ?? '',
+                          })
+                        }
+                      >
+                        Edit Customer Info
+                      </button>
+                    )}
                 </div>
               </div>
               <button
@@ -435,6 +694,97 @@ export default function CreditLedgerSection({
                 <X size={18} />
               </button>
             </div>
+
+            {editingCustomer && !isEmployeeMode && onUpdateCustomer && (
+              <div
+                className="ledger-pay-box"
+                style={{ marginBottom: 14, borderColor: 'var(--accent)' }}
+              >
+                <div className="ledger-pay-head">
+                  <strong>
+                    Edit Customer Master Record (Preserves Credit Ledger)
+                  </strong>
+                  <button
+                    type="button"
+                    className="btn btn-light btn-xs"
+                    onClick={() => setEditingCustomer(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <div className="ledger-pay-grid">
+                  <div>
+                    <label className="field-label" htmlFor="cust-edit-name">
+                      Name
+                    </label>
+                    <input
+                      id="cust-edit-name"
+                      type="text"
+                      value={editingCustomer.name}
+                      onChange={(e) =>
+                        setEditingCustomer((c) =>
+                          c ? { ...c, name: e.target.value } : c,
+                        )
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="cust-edit-phone">
+                      Phone Number
+                    </label>
+                    <input
+                      id="cust-edit-phone"
+                      type="text"
+                      value={editingCustomer.phone}
+                      onChange={(e) =>
+                        setEditingCustomer((c) =>
+                          c ? { ...c, phone: e.target.value } : c,
+                        )
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="cust-edit-village">
+                      Village / Site
+                    </label>
+                    <input
+                      id="cust-edit-village"
+                      type="text"
+                      value={editingCustomer.villageSite}
+                      onChange={(e) =>
+                        setEditingCustomer((c) =>
+                          c ? { ...c, villageSite: e.target.value } : c,
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="ledger-pay-footer">
+                  <span style={{ fontSize: '0.8rem', color: 'var(--ink-muted)' }}>
+                    Updating phone/name keeps all historical bills linked via
+                    customerId.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    disabled={!editingCustomer.name.trim()}
+                    onClick={() => {
+                      onUpdateCustomer(editingCustomer.customerId, {
+                        name: editingCustomer.name.trim(),
+                        phone: editingCustomer.phone.trim(),
+                        villageSite: editingCustomer.villageSite.trim(),
+                      })
+                      setJustPaidNote(
+                        `Updated customer record for "${editingCustomer.name.trim()}".`,
+                      )
+                      setEditingCustomer(null)
+                    }}
+                  >
+                    Save Customer Info
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="ledger-summary-grid">
               <div className="ledger-kpi">
@@ -468,6 +818,14 @@ export default function CreditLedgerSection({
                   {formatINRExactTwoDecimals(activePerson.totalPending)}
                 </strong>
               </div>
+              {activeAdvanceBalance.gt(0) && (
+                <div className="ledger-kpi">
+                  <span>Customer Advance</span>
+                  <strong className="mono" style={{ color: 'var(--emerald)' }}>
+                    {formatINRExactTwoDecimals(activeAdvanceBalance)}
+                  </strong>
+                </div>
+              )}
             </div>
 
             {justPaidNote && (
@@ -510,6 +868,9 @@ export default function CreditLedgerSection({
                           const clean = sanitizeDecimal(e.target.value)
                           if (clean !== null) setPayAmount(clean)
                         }}
+                        onBlur={() =>
+                          setPayAmount((v) => normalizeDecimalOnBlur(v))
+                        }
                       />
                     </div>
                   </div>
@@ -558,13 +919,18 @@ export default function CreditLedgerSection({
 
                 <div className="ledger-pay-footer">
                   <div className="mono" style={{ fontSize: '0.84rem' }}>
-                    {isOverpay && activePerson ? (
-                      <strong style={{ color: 'var(--danger)' }}>
-                        Amount exceeds still pending (
-                        {formatINRExactTwoDecimals(activePerson.totalPending)}).
-                        Enter {formatINRExactTwoDecimals(activePerson.totalPending)}{' '}
-                        or less.
-                      </strong>
+                    {excessAdvancePreview.gt(0) && activePerson ? (
+                      <span style={{ color: 'var(--emerald)' }}>
+                        Applies{' '}
+                        <strong>
+                          {formatINRExactTwoDecimals(activePerson.totalPending)}
+                        </strong>{' '}
+                        to settle pending · Leftover{' '}
+                        <strong>
+                          {formatINRExactTwoDecimals(excessAdvancePreview)}
+                        </strong>{' '}
+                        will be recorded as Customer Advance.
+                      </span>
                     ) : typedPayDec.gt(0) && previewPendingAfter ? (
                       <>
                         Still pending after this payment:{' '}
@@ -589,11 +955,13 @@ export default function CreditLedgerSection({
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={typedPayDec.lte(0) || isOverpay}
+                    disabled={typedPayDec.lte(0)}
                     onClick={handleSavePayment}
                   >
                     <CheckCircle2 size={15} />
-                    Update Ledger &amp; Save Payment
+                    {excessAdvancePreview.gt(0)
+                      ? 'Save Payment & Record Advance'
+                      : 'Update Ledger & Save Payment'}
                   </button>
                 </div>
               </div>
@@ -664,6 +1032,7 @@ export default function CreditLedgerSection({
                       .flatMap((b) =>
                         (b.creditPayments ?? []).map((cp) => ({
                           ...cp,
+                          billId: b.id,
                           invoiceNumber: b.invoiceNumber,
                         })),
                       )
@@ -675,14 +1044,262 @@ export default function CreditLedgerSection({
                             {cp.invoiceNumber}
                             {cp.note ? ` · ${cp.note}` : ''}
                           </span>
-                          <strong className="mono" style={{ color: 'var(--emerald)' }}>
-                            +
-                            {formatINRExactTwoDecimals(
-                              parseNonNegativeDecimal(cp.amount),
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                            }}
+                          >
+                            <strong
+                              className="mono"
+                              style={{ color: 'var(--emerald)' }}
+                            >
+                              +
+                              {formatINRExactTwoDecimals(
+                                parseNonNegativeDecimal(cp.amount),
+                              )}
+                            </strong>
+                            {!isEmployeeMode && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-light btn-xs"
+                                  title="Owner: Edit installment with audit note"
+                                  onClick={() => {
+                                    setReversingInstallment(null)
+                                    setEditingInstallment({
+                                      billId: cp.billId,
+                                      invoiceNumber: cp.invoiceNumber,
+                                      paymentId: cp.id,
+                                      amount: cp.amount,
+                                      date: cp.date,
+                                      mode: cp.mode,
+                                      note: cp.note ?? '',
+                                      auditReason: '',
+                                    })
+                                  }}
+                                >
+                                  <Pencil size={12} />
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-light btn-xs"
+                                  title="Owner: Reverse installment with audit note"
+                                  onClick={() => {
+                                    setEditingInstallment(null)
+                                    setReversingInstallment({
+                                      billId: cp.billId,
+                                      invoiceNumber: cp.invoiceNumber,
+                                      paymentId: cp.id,
+                                      amount: cp.amount,
+                                      date: cp.date,
+                                      auditReason: '',
+                                    })
+                                  }}
+                                >
+                                  <RotateCcw size={12} />
+                                  Reverse
+                                </button>
+                              </>
                             )}
-                          </strong>
+                          </div>
                         </div>
                       ))}
+                  </div>
+                </div>
+              )}
+
+              {editingInstallment && !isEmployeeMode && (
+                <div
+                  className="ledger-pay-box"
+                  style={{ marginTop: 12, borderColor: 'var(--accent)' }}
+                >
+                  <div className="ledger-pay-head">
+                    <strong>
+                      Owner Edit Installment ({editingInstallment.invoiceNumber})
+                    </strong>
+                    <button
+                      type="button"
+                      className="btn btn-light btn-xs"
+                      onClick={() => setEditingInstallment(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <div className="ledger-pay-grid">
+                    <div>
+                      <label className="field-label" htmlFor="edit-inst-amt">
+                        Corrected Amount (₹)
+                      </label>
+                      <input
+                        id="edit-inst-amt"
+                        type="text"
+                        inputMode="decimal"
+                        className="mono"
+                        value={editingInstallment.amount}
+                        onChange={(e) => {
+                          const clean = sanitizeDecimal(e.target.value)
+                          if (clean !== null) {
+                            setEditingInstallment((cur) =>
+                              cur ? { ...cur, amount: clean } : cur,
+                            )
+                          }
+                        }}
+                        onBlur={() =>
+                          setEditingInstallment((cur) =>
+                            cur
+                              ? {
+                                  ...cur,
+                                  amount: normalizeDecimalOnBlur(cur.amount),
+                                }
+                              : cur,
+                          )
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="edit-inst-date">
+                        Date
+                      </label>
+                      <input
+                        id="edit-inst-date"
+                        type="date"
+                        value={editingInstallment.date}
+                        onChange={(e) =>
+                          setEditingInstallment((cur) =>
+                            cur ? { ...cur, date: e.target.value } : cur,
+                          )
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="edit-inst-mode">
+                        Mode
+                      </label>
+                      <select
+                        id="edit-inst-mode"
+                        value={editingInstallment.mode}
+                        onChange={(e) =>
+                          setEditingInstallment((cur) =>
+                            cur
+                              ? {
+                                  ...cur,
+                                  mode: e.target.value as 'Cash' | 'UPI',
+                                }
+                              : cur,
+                          )
+                        }
+                      >
+                        <option value="Cash">Cash</option>
+                        <option value="UPI">UPI</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="edit-inst-reason">
+                        Audit Note / Reason (Required)
+                      </label>
+                      <input
+                        id="edit-inst-reason"
+                        type="text"
+                        placeholder="e.g. Typo correction from 5000 to 500"
+                        value={editingInstallment.auditReason}
+                        onChange={(e) =>
+                          setEditingInstallment((cur) =>
+                            cur ? { ...cur, auditReason: e.target.value } : cur,
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div className="ledger-pay-footer">
+                    <span style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
+                      Audit note is required for installment edits.
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-xs"
+                      disabled={
+                        parseNonNegativeDecimal(editingInstallment.amount).lte(0) ||
+                        !editingInstallment.auditReason.trim()
+                      }
+                      onClick={handleConfirmEditInstallment}
+                    >
+                      Save Edited Installment
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {reversingInstallment && !isEmployeeMode && (
+                <div
+                  className="ledger-pay-box"
+                  style={{ marginTop: 12, borderColor: 'var(--danger)' }}
+                >
+                  <div className="ledger-pay-head">
+                    <strong style={{ color: 'var(--danger)' }}>
+                      Owner Reversal — {reversingInstallment.invoiceNumber} (
+                      {formatINRExactTwoDecimals(
+                        parseNonNegativeDecimal(reversingInstallment.amount),
+                      )}
+                      )
+                    </strong>
+                    <button
+                      type="button"
+                      className="btn btn-light btn-xs"
+                      onClick={() => setReversingInstallment(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <div style={{ marginTop: 8 }}>
+                    <label className="field-label" htmlFor="rev-inst-reason">
+                      Reversal Audit Reason (Required)
+                    </label>
+                    <input
+                      id="rev-inst-reason"
+                      type="text"
+                      placeholder="e.g. Wrong customer / bounced UPI transfer"
+                      value={reversingInstallment.auditReason}
+                      onChange={(e) =>
+                        setReversingInstallment((cur) =>
+                          cur ? { ...cur, auditReason: e.target.value } : cur,
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="ledger-pay-footer">
+                    <span style={{ fontSize: '0.78rem', color: 'var(--danger)' }}>
+                      Reversal restores the pending balance on this bill.
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-xs"
+                      disabled={!reversingInstallment.auditReason.trim()}
+                      onClick={handleConfirmReverseInstallment}
+                    >
+                      Confirm Reversal
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {activePersonAuditLog.length > 0 && (
+                <div style={{ marginTop: 12 }}>
+                  <div className="sum-sub-heading">
+                    Installment Audit Log ({activePersonAuditLog.length})
+                  </div>
+                  <div className="ledger-history-list">
+                    {activePersonAuditLog.map((entry) => (
+                      <div key={entry.id} className="ledger-history-row">
+                        <span className="mono" style={{ fontSize: '0.78rem' }}>
+                          <strong>[{entry.action}]</strong> {entry.timestamp} ·{' '}
+                          {entry.invoiceNumber} · {entry.detail} · Reason:{' '}
+                          <em>{entry.reason}</em>
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}

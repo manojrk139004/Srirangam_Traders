@@ -1,12 +1,12 @@
 import Decimal from 'decimal.js'
 import {
-  computeEmployeeSalaryForMonth,
-  doesExpenseApplyToMonth,
   type EmployeeProfile,
+  type EmployeeSalaryHistoryEntry,
   EXPENSE_CATEGORIES,
   type ExpenseCategory,
   type ExpenseEntry,
   getBillCreditStatus,
+  getEmployeeDaysWorkedForMonth,
   normalizeCreditPersonKey,
   type InventoryItem,
   type PaymentMode,
@@ -14,6 +14,82 @@ import {
   type TileReturnRecord,
 } from './inventoryStore'
 import { parseNonNegativeDecimal } from './tileCalculator'
+
+export type ExtendedEmployeeProfile = EmployeeProfile & {
+  effectiveFrom?: string
+  deletedAt?: string
+}
+
+export type ExtendedExpenseEntry = ExpenseEntry
+
+export type ExtendedInventoryItem = InventoryItem & {
+  lastRestockedAt?: string
+}
+
+export function doesExpenseApplyToMonthExtended(
+  expense: ExtendedExpenseEntry,
+  monthKey: string,
+): boolean {
+  if (expense.deletedAt) return false
+  const startMonth = (expense.effectiveFrom || expense.date).slice(0, 7)
+  if (expense.frequency === 'monthly') {
+    const endMonth = expense.effectiveTo ? expense.effectiveTo.slice(0, 7) : null
+    return startMonth <= monthKey && (!endMonth || monthKey <= endMonth)
+  }
+  return startMonth === monthKey
+}
+
+export function computeEmployeeSalaryForMonthExtended(
+  employee: ExtendedEmployeeProfile,
+  monthKey: string,
+): Decimal {
+  if (!employee.isActive || employee.deletedAt || employee.deactivatedAt) {
+    return new Decimal(0)
+  }
+  const startDate = employee.effectiveFrom || employee.joiningDate
+  if (startDate && startDate.slice(0, 7) > monthKey) {
+    return new Decimal(0)
+  }
+
+  let baseSalary = parseNonNegativeDecimal(employee.monthlySalary)
+  const salHistory: EmployeeSalaryHistoryEntry[] | undefined =
+    employee.salaryHistory
+  if (salHistory && salHistory.length > 0) {
+    const applicable = salHistory
+      .filter((h) => h.effectiveFrom && h.effectiveFrom.slice(0, 7) <= monthKey)
+      .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))
+    if (applicable.length > 0) {
+      baseSalary = parseNonNegativeDecimal(applicable[0].monthlySalary)
+    } else if (employee.hikeHistory && employee.hikeHistory.length > 0) {
+      const earliestFuture = [...employee.hikeHistory].sort((a, b) =>
+        a.date.localeCompare(b.date),
+      )[0]
+      if (earliestFuture?.previousSalary) {
+        baseSalary = parseNonNegativeDecimal(earliestFuture.previousSalary)
+      }
+    }
+  } else if (employee.hikeHistory && employee.hikeHistory.length > 0) {
+    const applicableHikes = employee.hikeHistory
+      .filter((h) => h.date && h.date.slice(0, 7) <= monthKey)
+      .sort((a, b) => b.date.localeCompare(a.date))
+    if (applicableHikes.length > 0) {
+      baseSalary = parseNonNegativeDecimal(applicableHikes[0].newSalary)
+    } else {
+      const earliestFuture = [...employee.hikeHistory].sort((a, b) =>
+        a.date.localeCompare(b.date),
+      )[0]
+      if (earliestFuture?.previousSalary) {
+        baseSalary = parseNonNegativeDecimal(earliestFuture.previousSalary)
+      }
+    }
+  }
+
+  if (baseSalary.lte(0)) return new Decimal(0)
+  const days = getEmployeeDaysWorkedForMonth(employee, monthKey)
+  if (days <= 0) return new Decimal(0)
+  const ratio = Decimal.min(1, new Decimal(days).div(30))
+  return baseSalary.times(ratio).toDecimalPlaces(2)
+}
 
 export interface PeriodMetrics {
   label: string
@@ -185,6 +261,8 @@ export interface BillAnalyticsReport {
   totalCreditAmount: Decimal
   totalCreditsGiven: Decimal
   totalCreditRecovered: Decimal
+  totalOutstandingLockedMargin: Decimal
+  outstandingLockedMarginBillCount: number
   creditBillCount: number
   creditLedger: CreditPersonSummary[]
   creditRemindersDue: CreditPersonSummary[]
@@ -429,6 +507,7 @@ function summarizePeriod(
   allBills: SavedBill[],
   allReturns: TileReturnRecord[],
   inPeriod: (isoDate: string) => boolean,
+  periodEnd: string,
   label: string,
 ): PeriodMetrics {
   let billedSales = new Decimal(0)
@@ -472,9 +551,17 @@ function summarizePeriod(
       let countedThisBill = false
 
       if (hasProfit && net!.gt(0)) {
-        // Profit-First on Cash/UPI received: realize earned bill profit up to total money collected
+        // Profit-First on Cash/UPI received: realize earned bill profit up to money collected as of periodEnd
         if (billInPeriod) {
-          const totalRealizedOnBill = Decimal.min(net!, creditSt.totalPaid)
+          let paidAsOfPeriod = creditSt.initialPaid
+          for (const cp of b.creditPayments ?? []) {
+            if (!cp.date || cp.date <= periodEnd) {
+              paidAsOfPeriod = paidAsOfPeriod.plus(
+                parseNonNegativeDecimal(cp.amount),
+              )
+            }
+          }
+          const totalRealizedOnBill = Decimal.min(net!, paidAsOfPeriod)
           const stillLockedProfit = Decimal.max(
             0,
             net!.minus(totalRealizedOnBill),
@@ -553,13 +640,14 @@ function summarizePeriod(
     returnsRefunded = returnsRefunded.plus(refund)
     collectedAmount = collectedAmount.minus(refund)
 
-    // Profit impact: returning a tile restores its factory inventory value minus cash refunded
-    const profitAdj = restoredFactory.gt(0)
-      ? restoredFactory.minus(refund)
-      : refund.negated()
-    earnedNetProfit = earnedNetProfit.plus(profitAdj)
-    trackedNetProfit = trackedNetProfit.plus(profitAdj)
-    costedRevenue = Decimal.max(0, costedRevenue.minus(refund))
+    // Profit impact: if factory cost is tracked, returning a tile restores factory inventory value minus cash refunded.
+    // For standalone returns without tracked factory cost, adjust revenue/collected cash only.
+    if (restoredFactory.gt(0)) {
+      const profitAdj = restoredFactory.minus(refund)
+      earnedNetProfit = earnedNetProfit.plus(profitAdj)
+      trackedNetProfit = trackedNetProfit.plus(profitAdj)
+      costedRevenue = Decimal.max(0, costedRevenue.minus(refund))
+    }
   }
 
   const revenue = billedSales.minus(returnsRefunded)
@@ -599,11 +687,14 @@ export function summarizeMonthOperations(
 ): MonthOperationsSummary {
   let activeEmployeeCount = 0
   let staffPayroll = new Decimal(0)
-  for (const emp of employees) {
-    if (!emp.isActive) continue
-    if (emp.joiningDate && emp.joiningDate.slice(0, 7) > monthKey) continue
+  for (const emp of employees as ExtendedEmployeeProfile[]) {
+    if (!emp.isActive || emp.deletedAt || emp.deactivatedAt) continue
+    const startDate = emp.effectiveFrom || emp.joiningDate
+    if (startDate && startDate.slice(0, 7) > monthKey) continue
     activeEmployeeCount += 1
-    staffPayroll = staffPayroll.plus(computeEmployeeSalaryForMonth(emp, monthKey))
+    staffPayroll = staffPayroll.plus(
+      computeEmployeeSalaryForMonthExtended(emp, monthKey),
+    )
   }
 
   const categoryTotals = {} as Record<ExpenseCategory, Decimal>
@@ -612,8 +703,8 @@ export function summarizeMonthOperations(
   }
 
   let operatingExpenses = new Decimal(0)
-  for (const exp of expenses) {
-    if (!doesExpenseApplyToMonth(exp, monthKey)) continue
+  for (const exp of expenses as ExtendedExpenseEntry[]) {
+    if (!doesExpenseApplyToMonthExtended(exp, monthKey)) continue
     const amt = parseNonNegativeDecimal(exp.amount)
     if (amt.gt(0)) {
       categoryTotals[exp.category] = (
@@ -667,8 +758,15 @@ export function computeBillAnalytics(
       yearSet.add(b.date.slice(0, 4))
       monthSet.add(b.date.slice(0, 7))
     }
+    for (const cp of b.creditPayments ?? []) {
+      if (cp.date && cp.date.length >= 7) {
+        yearSet.add(cp.date.slice(0, 4))
+        monthSet.add(cp.date.slice(0, 7))
+      }
+    }
   }
-  for (const ex of expenses) {
+  for (const ex of expenses as ExtendedExpenseEntry[]) {
+    if (ex.deletedAt) continue
     if (ex.date.length >= 7) {
       yearSet.add(ex.date.slice(0, 4))
       monthSet.add(ex.date.slice(0, 7))
@@ -691,11 +789,13 @@ export function computeBillAnalytics(
     tileReturns,
     (d) => d === referenceDate,
     referenceDate,
+    referenceDate,
   )
   const yesterday = summarizePeriod(
     bills,
     tileReturns,
     (d) => d === yesterdayDate,
+    yesterdayDate,
     yesterdayDate,
   )
   const revenueDeltaVsYesterday = today.revenue.minus(yesterday.revenue)
@@ -709,12 +809,14 @@ export function computeBillAnalytics(
     bills,
     tileReturns,
     (d) => d.startsWith(selectedMonth),
+    `${selectedMonth}-31`,
     formatMonthLabel(selectedMonth),
   )
   const previousMonthMetrics = summarizePeriod(
     bills,
     tileReturns,
     (d) => d.startsWith(previousMonth),
+    `${previousMonth}-31`,
     formatMonthLabel(previousMonth),
   )
   const revenueDeltaVsPrevMonth = currentMonth.revenue.minus(
@@ -786,6 +888,7 @@ export function computeBillAnalytics(
     bills,
     tileReturns,
     (d) => d.startsWith(`${selectedYear}-`),
+    `${selectedYear}-12-31`,
     selectedYear,
   )
   const monthBuckets: Array<{
@@ -1126,13 +1229,20 @@ export function computeBillAnalytics(
     const daysSinceLastSold = lastSoldDate
       ? diffDaysBetweenIso(lastSoldDate, referenceDate)
       : null
-    const originIso = (item.addedAt ?? item.updatedAt ?? referenceDate).slice(
-      0,
-      10,
-    )
+    const lastRestockedAt = (item as ExtendedInventoryItem).lastRestockedAt
+    const originIso = (
+      lastRestockedAt ??
+      item.addedAt ??
+      item.updatedAt ??
+      referenceDate
+    ).slice(0, 10)
     const daysInGodown = diffDaysBetweenIso(originIso, referenceDate)
     const deadIdleDays =
-      daysSinceLastSold !== null ? daysSinceLastSold : daysInGodown
+      daysSinceLastSold !== null
+        ? lastRestockedAt
+          ? Math.min(daysSinceLastSold, daysInGodown)
+          : daysSinceLastSold
+        : daysInGodown
     const deadSeverity = classifyAgeSeverity(deadIdleDays)
     const turnoverSeverity = classifyAgeSeverity(daysInGodown)
     const rate = parseNonNegativeDecimal(item.defaultRate)
@@ -1259,8 +1369,11 @@ export function computeBillAnalytics(
   for (let m = 1; m <= 12; m++) {
     const mKey = `${selectedYear}-${String(m).padStart(2, '0')}`
     const hasBillsInMonth = yearBills.some((b) => b.date.startsWith(mKey))
-    const hasOneTimeExpInMonth = expenses.some(
-      (ex) => ex.frequency === 'one-time' && ex.date.startsWith(mKey),
+    const hasOneTimeExpInMonth = (expenses as ExtendedExpenseEntry[]).some(
+      (ex) =>
+        !ex.deletedAt &&
+        ex.frequency === 'one-time' &&
+        ex.date.startsWith(mKey),
     )
     if (m <= maxYearMonthNum || hasBillsInMonth || hasOneTimeExpInMonth) {
       const mOps = summarizeMonthOperations(employees, expenses, mKey)
@@ -1268,6 +1381,22 @@ export function computeBillAnalytics(
     }
   }
   const yearPureNetInHand = yearSummary.trackedNetProfit.minus(yearTotalOverhead)
+
+  let totalOutstandingLockedMargin = new Decimal(0)
+  let outstandingLockedMarginBillCount = 0
+  for (const b of bills) {
+    if (b.paymentMode !== 'Credit / Balance') continue
+    const net = parseSignedDecimal(b.netProfit)
+    const cost = parseSignedDecimal(b.totalFactoryCost)
+    if (net === null || cost === null || cost.lte(0) || net.lte(0)) continue
+    const creditSt = getBillCreditStatus(b)
+    const realized = Decimal.min(net, creditSt.totalPaid)
+    const locked = Decimal.max(0, net.minus(realized))
+    if (locked.gt(0)) {
+      totalOutstandingLockedMargin = totalOutstandingLockedMargin.plus(locked)
+      outstandingLockedMarginBillCount += 1
+    }
+  }
 
   return {
     referenceDate,
@@ -1315,6 +1444,8 @@ export function computeBillAnalytics(
     totalCreditAmount,
     totalCreditsGiven: creditSummary.totalCreditsGiven,
     totalCreditRecovered: creditSummary.totalCreditRecovered,
+    totalOutstandingLockedMargin,
+    outstandingLockedMarginBillCount,
     creditBillCount: creditSummary.creditBillCount,
     creditLedger: creditSummary.creditLedger,
     creditRemindersDue: creditSummary.creditRemindersDue,

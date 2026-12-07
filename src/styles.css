@@ -3251,3 +3251,256 @@ select:focus {
     grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   }
 }
+
+/* ==========================================================================
+   Mobile-First Responsive Layout, Scrollable Tables & Bottom Nav
+   ========================================================================== */
+
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.table-scroll,
+.rooms-table-wrap,
+.summary-table-wrap,
+.bill-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Sticky Mobile Bottom Navigation (hidden on desktop) */
+.mobile-bottom-nav {
+  display: none;
+}
+
+/* Owner Foreground Push Toast Banner */
+.owner-toast-stack,
+.toast-banner {
+  position: fixed;
+  top: calc(14px + env(safe-area-inset-top));
+  right: 16px;
+  z-index: 90;
+  max-width: min(400px, calc(100vw - 32px));
+  background: var(--ink);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-left: 4px solid var(--accent);
+  border-radius: 12px;
+  padding: 12px 14px;
+  box-shadow: 0 12px 30px rgba(28, 25, 23, 0.28);
+}
+
+.owner-toast-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  margin: 0 0 3px;
+}
+
+.owner-toast-body {
+  font-size: 0.82rem;
+  color: #e7e5e4;
+  margin: 0;
+  line-height: 1.35;
+}
+
+@media (max-width: 767px) {
+  .app-shell {
+    padding: 12px 12px calc(86px + env(safe-area-inset-bottom));
+  }
+
+  .topbar {
+    padding: 14px;
+    gap: 12px;
+    border-radius: 12px;
+    margin-bottom: 14px;
+  }
+
+  .brand h1 {
+    font-size: 1.08rem;
+  }
+
+  .brand p {
+    font-size: 0.78rem;
+  }
+
+  .topbar-actions {
+    width: 100%;
+  }
+
+  .topbar-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  /* Thumb-friendly touch targets (>= 44px) */
+  .btn,
+  .mode-tab,
+  .chip-btn,
+  .rounding-btn,
+  .btn-icon,
+  input[type='text'],
+  input[type='number'],
+  input[type='date'],
+  input[type='email'],
+  input[type='password'],
+  input[type='tel'],
+  select {
+    min-height: 44px;
+  }
+
+  input[type='text'],
+  input[type='number'],
+  input[type='date'],
+  input[type='email'],
+  input[type='password'],
+  input[type='tel'],
+  select {
+    font-size: 16px;
+  }
+
+  .btn-icon {
+    min-width: 44px;
+  }
+
+  .mode-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 6px;
+    margin-bottom: 16px;
+  }
+
+  .mode-tab {
+    font-size: 0.84rem;
+    padding: 10px 8px;
+  }
+
+  .card {
+    border-radius: 12px;
+    margin-bottom: 16px;
+  }
+
+  .card-header {
+    padding: 14px;
+    gap: 10px;
+  }
+
+  .card-body {
+    padding: 14px;
+  }
+
+  .meta-grid,
+  .custom-tile-box,
+  .return-form-grid,
+  .return-analysis-grid,
+  .exp-emp-form-grid,
+  .exp-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .grand-total-bar {
+    padding: 14px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .total-stats {
+    gap: 14px;
+    justify-content: space-between;
+  }
+
+  .grand-amount {
+    text-align: left;
+  }
+
+  .home-spotlight-strip {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .mobile-bottom-nav {
+    display: flex;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 70;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -4px 18px rgba(28, 25, 23, 0.08);
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    align-items: center;
+    justify-content: space-around;
+    gap: 4px;
+  }
+
+  .mobile-bottom-nav button,
+  .mobile-bottom-nav .mobile-nav-btn {
+    flex: 1 1 0;
+    min-height: 44px;
+    min-width: 44px;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 6px 4px;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--ink-muted);
+    font-family: inherit;
+    font-size: 0.7rem;
+    font-weight: 600;
+    line-height: 1.1;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .mobile-bottom-nav button.active,
+  .mobile-bottom-nav .mobile-nav-btn.active {
+    background: var(--accent-tint);
+    color: var(--accent-hover);
+  }
+}
+
+/* Print Cleanup: ensure clean shop-ready invoice without nav/chrome */
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    overflow: visible !important;
+  }
+
+  .app-shell {
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .no-print,
+  .mobile-bottom-nav,
+  .topbar,
+  .mode-tabs,
+  .owner-toast-stack,
+  .toast-banner {
+    display: none !important;
+  }
+
+  .print-sheet {
+    display: block !important;
+    width: 100% !important;
+    color: #1c1917 !important;
+    background: #fff !important;
+  }
+
+  .print-header,
+  .print-customer,
+  .print-total-box,
+  .print-footer {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

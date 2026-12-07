@@ -7,12 +7,15 @@ import {
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react'
 import {
   computeTileNetProfit,
   type CustomBoxOperator,
   filterInventoryItems,
   type InventoryItem,
+  normalizeTileSize,
+  type SavedBill,
   STANDARD_TILE_SIZES,
   type StockLevelFilter,
   TILE_CATEGORIES,
@@ -21,9 +24,13 @@ import {
 } from '../lib/inventoryStore'
 import { formatINRExactTwoDecimals, parseNonNegativeDecimal } from '../lib/tileCalculator'
 
+const MAX_BOXES = 999999
+
 interface StockInventoryTabProps {
   inventory: InventoryItem[]
   onChangeInventory: (next: InventoryItem[]) => void
+  savedBills?: SavedBill[]
+  isEmployeeMode?: boolean
 }
 
 function sanitizeDecimal(value: string): string | null {
@@ -38,9 +45,17 @@ function sanitizeWholeInt(value: string): string | null {
   return null
 }
 
+function normalizeDecimalOnBlur(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed === '') return ''
+  return parseNonNegativeDecimal(trimmed).toFixed(2)
+}
+
 export default function StockInventoryTab({
   inventory,
   onChangeInventory,
+  savedBills = [],
+  isEmployeeMode = false,
 }: StockInventoryTabProps) {
   // Add / Edit form state
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -66,11 +81,13 @@ export default function StockInventoryTab({
   const [addingRowId, setAddingRowId] = useState<string | null>(null)
   const [addBoxesDelta, setAddBoxesDelta] = useState('')
 
-  // Status banner & file input
+  // Status banner, delete modal & file input
   const [bannerMsg, setBannerMsg] = useState<{
     type: 'ok' | 'err'
     text: string
   } | null>(null)
+  const [deleteConfirmItem, setDeleteConfirmItem] =
+    useState<InventoryItem | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   function showBanner(type: 'ok' | 'err', text: string) {
@@ -90,7 +107,7 @@ export default function StockInventoryTab({
     for (const item of inventory) {
       totalBoxes += item.boxes
       if (item.boxes === 0) out++
-      if (item.boxes < 20) low++
+      else if (item.boxes < 20) low++
       if (item.boxes >= 20 && item.boxes <= 35) medium++
       if (item.boxes > 35) high++
       if (item.boxes >= 100) bulk++
@@ -145,6 +162,7 @@ export default function StockInventoryTab({
 
   function handleSaveForm(e: React.FormEvent) {
     e.preventDefault()
+    if (isEmployeeMode) return
     const cleanName = formName.trim()
     if (!cleanName) {
       setFormError('Please enter a Tile Design Name.')
@@ -158,11 +176,42 @@ export default function StockInventoryTab({
       setFormError('Please enter a custom Tile Size.')
       return
     }
-    const boxesNum = formBoxes === '' ? 0 : Number(formBoxes)
-    if (!Number.isInteger(boxesNum) || boxesNum < 0) {
-      setFormError('Available Boxes must be 0 or a positive whole number.')
+
+    const normalizedName = cleanName.toLowerCase()
+    const normalizedSize = normalizeTileSize(finalSize)
+    const duplicate = inventory.find(
+      (item) =>
+        item.id !== editingId &&
+        item.name.trim().toLowerCase() === normalizedName &&
+        normalizeTileSize(item.size) === normalizedSize,
+    )
+    if (duplicate) {
+      setFormError(
+        `A tile named "${cleanName}" with size "${finalSize}" already exists in stock.`,
+      )
       return
     }
+
+    if (formBoxes !== '' && !/^\d+$/.test(formBoxes)) {
+      setFormError('Available Boxes must be digits only (no decimals or scientific notation).')
+      return
+    }
+    const boxesNum = formBoxes === '' ? 0 : Number(formBoxes)
+    if (!Number.isInteger(boxesNum) || boxesNum < 0 || boxesNum > MAX_BOXES) {
+      setFormError(
+        `Available Boxes must be a whole number between 0 and ${MAX_BOXES.toLocaleString('en-IN')}.`,
+      )
+      return
+    }
+
+    const cleanFactoryRate =
+      formFactoryRate.trim() === ''
+        ? ''
+        : parseNonNegativeDecimal(formFactoryRate).toFixed(2)
+    const cleanDefaultRate =
+      formRate.trim() === ''
+        ? ''
+        : parseNonNegativeDecimal(formRate).toFixed(2)
 
     const now = new Date().toISOString()
 
@@ -176,8 +225,8 @@ export default function StockInventoryTab({
                 size: finalSize,
                 category: formCategory,
                 boxes: boxesNum,
-                factoryRate: formFactoryRate.trim(),
-                defaultRate: formRate.trim(),
+                factoryRate: cleanFactoryRate,
+                defaultRate: cleanDefaultRate,
                 addedAt: item.addedAt ?? item.updatedAt ?? now,
                 updatedAt: now,
               }
@@ -195,8 +244,8 @@ export default function StockInventoryTab({
       size: finalSize,
       category: formCategory,
       boxes: boxesNum,
-      factoryRate: formFactoryRate.trim(),
-      defaultRate: formRate.trim(),
+      factoryRate: cleanFactoryRate,
+      defaultRate: cleanDefaultRate,
       updatedAt: now,
       addedAt: now,
     }
@@ -206,6 +255,7 @@ export default function StockInventoryTab({
   }
 
   function handleStartEdit(item: InventoryItem) {
+    if (isEmployeeMode) return
     setEditingId(item.id)
     setFormName(item.name)
     if (
@@ -226,14 +276,33 @@ export default function StockInventoryTab({
   }
 
   function handleConfirmAddBoxes(itemId: string) {
+    if (isEmployeeMode) return
+    if (!/^\d+$/.test(addBoxesDelta)) {
+      setAddingRowId(null)
+      setAddBoxesDelta('')
+      return
+    }
     const delta = Number(addBoxesDelta)
-    if (!Number.isInteger(delta) || delta <= 0) {
+    if (!Number.isInteger(delta) || delta <= 0 || delta > MAX_BOXES) {
+      showBanner(
+        'err',
+        `Added boxes must be between 1 and ${MAX_BOXES.toLocaleString('en-IN')}.`,
+      )
+      setAddingRowId(null)
+      setAddBoxesDelta('')
+      return
+    }
+    const target = inventory.find((i) => i.id === itemId)
+    if (target && target.boxes + delta > MAX_BOXES) {
+      showBanner(
+        'err',
+        `Total stock for "${target.name}" cannot exceed ${MAX_BOXES.toLocaleString('en-IN')} boxes.`,
+      )
       setAddingRowId(null)
       setAddBoxesDelta('')
       return
     }
     const now = new Date().toISOString()
-    const target = inventory.find((i) => i.id === itemId)
     onChangeInventory(
       inventory.map((item) =>
         item.id === itemId
@@ -256,10 +325,30 @@ export default function StockInventoryTab({
     }
   }
 
-  function handleDeleteItem(item: InventoryItem) {
-    onChangeInventory(inventory.filter((i) => i.id !== item.id))
-    if (editingId === item.id) resetForm()
-    showBanner('ok', `Removed "${item.name}" from stock.`)
+  function isItemReferencedInBills(itemId: string): boolean {
+    return savedBills.some((b) =>
+      b.items.some((it) => it.inventoryItemId === itemId),
+    )
+  }
+
+  function handleRequestDeleteItem(item: InventoryItem) {
+    if (isEmployeeMode) return
+    if (isItemReferencedInBills(item.id)) {
+      showBanner(
+        'err',
+        `Cannot delete "${item.name}" (${item.size}) because it is referenced by historical bills.`,
+      )
+      return
+    }
+    setDeleteConfirmItem(item)
+  }
+
+  function handleConfirmDeleteItem() {
+    if (!deleteConfirmItem || isEmployeeMode) return
+    onChangeInventory(inventory.filter((i) => i.id !== deleteConfirmItem.id))
+    if (editingId === deleteConfirmItem.id) resetForm()
+    showBanner('ok', `Removed "${deleteConfirmItem.name}" from stock.`)
+    setDeleteConfirmItem(null)
   }
 
   function handleExportJson() {
@@ -314,7 +403,8 @@ export default function StockInventoryTab({
         </div>
       )}
 
-      {/* Top Add / Update Stock Card */}
+      {/* Top Add / Update Stock Card (Owner Only) */}
+      {!isEmployeeMode && (
       <section className="card">
         <div className="card-header">
           <div>
@@ -455,6 +545,9 @@ export default function StockInventoryTab({
                   const clean = sanitizeDecimal(e.target.value)
                   if (clean !== null) setFormFactoryRate(clean)
                 }}
+                onBlur={() =>
+                  setFormFactoryRate((v) => normalizeDecimalOnBlur(v))
+                }
               />
             </div>
 
@@ -473,6 +566,7 @@ export default function StockInventoryTab({
                   const clean = sanitizeDecimal(e.target.value)
                   if (clean !== null) setFormRate(clean)
                 }}
+                onBlur={() => setFormRate((v) => normalizeDecimalOnBlur(v))}
               />
             </div>
 
@@ -527,6 +621,7 @@ export default function StockInventoryTab({
           )}
         </form>
       </section>
+      )}
 
       {/* Filter & Stock Table Card */}
       <section className="card">
@@ -637,12 +732,16 @@ export default function StockInventoryTab({
                     <th>Size</th>
                     <th>Category</th>
                     <th className="num">Available Boxes</th>
-                    <th className="num">Factory / Box</th>
-                    <th className="num">Selling / Box</th>
-                    <th className="num">Net Profit %</th>
-                    <th className="num" style={{ width: 250 }}>
-                      Actions
-                    </th>
+                    {!isEmployeeMode && (
+                      <>
+                        <th className="num">Factory / Box</th>
+                        <th className="num">Selling / Box</th>
+                        <th className="num">Net Profit %</th>
+                        <th className="num" style={{ width: 250 }}>
+                          Actions
+                        </th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -682,112 +781,116 @@ export default function StockInventoryTab({
                             {item.boxes} {item.boxes === 1 ? 'box' : 'boxes'}
                           </span>
                         </td>
-                        <td className="num mono">
-                          {factoryDec.gt(0)
-                            ? formatINRExactTwoDecimals(factoryDec)
-                            : '—'}
-                        </td>
-                        <td className="num mono">
-                          {rateDec.gt(0)
-                            ? formatINRExactTwoDecimals(rateDec)
-                            : '—'}
-                        </td>
-                        <td className="num">
-                          {profitInfo ? (
-                            <span
-                              className={`stock-count-badge mono ${
-                                profitInfo.isLoss
-                                  ? 'out'
-                                  : profitInfo.netProfitPct.lt(15)
-                                    ? 'low'
-                                    : 'ok'
-                              }`}
-                              title={`${formatINRExactTwoDecimals(profitInfo.profitPerBox)}/box profit`}
-                            >
-                              {profitInfo.netProfitPct.toFixed(1)}%
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--ink-subtle)' }}>—</span>
-                          )}
-                        </td>
-                        <td className="num">
-                          <div className="inv-row-actions">
-                            {addingRowId === item.id ? (
-                              <div className="inline-add-boxes">
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  className="mono"
-                                  placeholder="+Boxes"
-                                  aria-label={`Add boxes to ${item.name}`}
-                                  value={addBoxesDelta}
-                                  autoFocus
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault()
-                                      handleConfirmAddBoxes(item.id)
-                                    } else if (e.key === 'Escape') {
-                                      setAddingRowId(null)
-                                      setAddBoxesDelta('')
-                                    }
-                                  }}
-                                  onChange={(e) => {
-                                    const clean = sanitizeWholeInt(
-                                      e.target.value,
-                                    )
-                                    if (clean !== null) setAddBoxesDelta(clean)
-                                  }}
-                                />
-                                <button
-                                  type="button"
-                                  className="btn btn-primary btn-xs"
-                                  onClick={() => handleConfirmAddBoxes(item.id)}
+                        {!isEmployeeMode && (
+                          <>
+                            <td className="num mono">
+                              {factoryDec.gt(0)
+                                ? formatINRExactTwoDecimals(factoryDec)
+                                : '—'}
+                            </td>
+                            <td className="num mono">
+                              {rateDec.gt(0)
+                                ? formatINRExactTwoDecimals(rateDec)
+                                : '—'}
+                            </td>
+                            <td className="num">
+                              {profitInfo ? (
+                                <span
+                                  className={`stock-count-badge mono ${
+                                    profitInfo.isLoss
+                                      ? 'out'
+                                      : profitInfo.netProfitPct.lt(15)
+                                        ? 'low'
+                                        : 'ok'
+                                  }`}
+                                  title={`${formatINRExactTwoDecimals(profitInfo.profitPerBox)}/box profit`}
                                 >
-                                  Add
-                                </button>
+                                  {profitInfo.netProfitPct.toFixed(1)}%
+                                </span>
+                              ) : (
+                                <span style={{ color: 'var(--ink-subtle)' }}>—</span>
+                              )}
+                            </td>
+                            <td className="num">
+                              <div className="inv-row-actions">
+                                {addingRowId === item.id ? (
+                                  <div className="inline-add-boxes">
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      className="mono"
+                                      placeholder="+Boxes"
+                                      aria-label={`Add boxes to ${item.name}`}
+                                      value={addBoxesDelta}
+                                      autoFocus
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault()
+                                          handleConfirmAddBoxes(item.id)
+                                        } else if (e.key === 'Escape') {
+                                          setAddingRowId(null)
+                                          setAddBoxesDelta('')
+                                        }
+                                      }}
+                                      onChange={(e) => {
+                                        const clean = sanitizeWholeInt(
+                                          e.target.value,
+                                        )
+                                        if (clean !== null) setAddBoxesDelta(clean)
+                                      }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary btn-xs"
+                                      onClick={() => handleConfirmAddBoxes(item.id)}
+                                    >
+                                      Add
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-light btn-xs"
+                                      onClick={() => {
+                                        setAddingRowId(null)
+                                        setAddBoxesDelta('')
+                                      }}
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn btn-light btn-xs"
+                                    onClick={() => {
+                                      setAddingRowId(item.id)
+                                      setAddBoxesDelta('')
+                                    }}
+                                  >
+                                    <Plus size={13} />
+                                    Add Boxes
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   className="btn btn-light btn-xs"
-                                  onClick={() => {
-                                    setAddingRowId(null)
-                                    setAddBoxesDelta('')
-                                  }}
+                                  onClick={() => handleStartEdit(item)}
                                 >
-                                  ×
+                                  <Pencil size={13} />
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-icon"
+                                  aria-label={`Delete ${item.name}`}
+                                  title="Delete tile design"
+                                  onClick={() => handleRequestDeleteItem(item)}
+                                >
+                                  <Trash2 size={15} />
                                 </button>
                               </div>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn btn-light btn-xs"
-                                onClick={() => {
-                                  setAddingRowId(item.id)
-                                  setAddBoxesDelta('')
-                                }}
-                              >
-                                <Plus size={13} />
-                                Add Boxes
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="btn btn-light btn-xs"
-                              onClick={() => handleStartEdit(item)}
-                            >
-                              <Pencil size={13} />
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-icon"
-                              aria-label={`Delete ${item.name}`}
-                              title="Delete tile design"
-                              onClick={() => handleDeleteItem(item)}
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        </td>
+                            </td>
+                          </>
+                        )}
                       </tr>
                     )
                   })}
@@ -797,6 +900,57 @@ export default function StockInventoryTab({
           )}
         </div>
       </section>
+
+      {deleteConfirmItem && !isEmployeeMode && (
+        <div
+          className="bill-modal-backdrop no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-stock-title"
+        >
+          <div className="bill-modal-box" style={{ maxWidth: 440 }}>
+            <div className="bill-modal-header">
+              <div>
+                <div className="bill-modal-tag">Confirm Stock Deletion</div>
+                <h3 id="delete-stock-title" style={{ margin: '4px 0 0' }}>
+                  Delete {deleteConfirmItem.name}?
+                </h3>
+              </div>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Close delete confirmation"
+                onClick={() => setDeleteConfirmItem(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p style={{ fontSize: '0.9rem', color: 'var(--ink-muted)' }}>
+              Size: <strong className="mono">{deleteConfirmItem.size}</strong> ·
+              Current Stock:{' '}
+              <strong className="mono">{deleteConfirmItem.boxes} boxes</strong>.
+              This action cannot be undone.
+            </p>
+            <div className="bill-modal-actions">
+              <button
+                type="button"
+                className="btn btn-light"
+                onClick={() => setDeleteConfirmItem(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleConfirmDeleteItem}
+              >
+                <Trash2 size={14} />
+                Delete Stock Item
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

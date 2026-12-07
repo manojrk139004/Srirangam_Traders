@@ -8,14 +8,18 @@ import {
   Grid2x2,
   Home,
   Layers,
+  LogOut,
   Package,
   Plus,
   Receipt,
   RotateCcw,
+  Sparkles,
   Trash2,
   Upload,
   Users,
 } from 'lucide-react'
+import { useAuth } from './contexts/AuthContext'
+import LoginScreen from './components/LoginScreen'
 import {
   calculateEstimate,
   findBathroomEstimateRows,
@@ -37,6 +41,7 @@ import {
   buildBillItemsFromRoomSummary,
   buildMultiBathroomAndRoomsBillItems,
   createFullShopBackup,
+  createSampleInventorySeed,
   deductInventoryStock,
   type EmployeeProfile,
   EMPLOYEES_STORAGE_KEY,
@@ -80,6 +85,17 @@ import ExpensesTab from './components/ExpensesTab'
 import HomeTab, { type AppTabId } from './components/HomeTab'
 import ReturnsTab from './components/ReturnsTab'
 import StockInventoryTab from './components/StockInventoryTab'
+import { isFirebaseConfigured } from './lib/firebase'
+import {
+  loadSampleDataToFirestore,
+  migrateLocalStorageToFirestoreOnce,
+  subscribeShopData,
+} from './lib/firestoreSync'
+import {
+  listenForegroundOwnerNotifications,
+  registerOwnerNotifications,
+  type OwnerNotificationToast,
+} from './lib/notifications'
 
 function todayISO(): string {
   const now = new Date()
@@ -108,7 +124,33 @@ const ROOM_NAME_PRESETS = [
   'Porch / Sit-out',
 ]
 
+const EMPLOYEE_ALLOWED_TABS: readonly AppTabId[] = [
+  'rooms',
+  'billing',
+  'returns',
+  'inventory',
+]
+
+type ValidatedBackup = NonNullable<ReturnType<typeof validateFullShopBackup>>
+
+interface PendingDeleteBill {
+  billId: string
+  invoiceNumber: string
+  restoreStock: boolean
+  historyParts: string
+}
+
 export default function App() {
+  const {
+    user,
+    role,
+    displayName,
+    isOwner,
+    isEmployee,
+    loading: authLoading,
+    signOutUser,
+  } = useAuth()
+
   const [activeTab, setActiveTab] = useState<AppTabId>('home')
   const [tiles, setTiles] = useState<TileSpec[]>(PRESET_TILES)
   const [rooms, setRooms] = useState<RoomEntry[]>([
@@ -160,33 +202,119 @@ export default function App() {
     type: 'ok' | 'err'
     text: string
   } | null>(null)
+  const [pendingRestore, setPendingRestore] = useState<ValidatedBackup | null>(
+    null,
+  )
+  const [pendingDeleteBill, setPendingDeleteBill] =
+    useState<PendingDeleteBill | null>(null)
+  const [ownerToasts, setOwnerToasts] = useState<
+    Array<OwnerNotificationToast & { id: string }>
+  >([])
   const fullBackupInputRef = useRef<HTMLInputElement | null>(null)
 
+  // Hydration guard: prevent any save/sync before initial state hydration completes
+  const isHydratedRef = useRef(false)
   useEffect(() => {
+    isHydratedRef.current = true
+  }, [])
+
+  // Real-time Firestore sync + one-time localStorage migration when Firebase is configured
+  useEffect(() => {
+    if (!isFirebaseConfigured || !user || !role) return
+    void migrateLocalStorageToFirestoreOnce()
+
+    let pricingMap: Record<string, { factoryRate?: string; defaultRate?: string }> = {}
+    const mergePricing = (items: InventoryItem[]): InventoryItem[] =>
+      items.map((item) => {
+        const pricing = pricingMap[item.id]
+        if (!pricing) return item
+        return {
+          ...item,
+          factoryRate: pricing.factoryRate ?? item.factoryRate,
+          defaultRate: pricing.defaultRate ?? item.defaultRate,
+        }
+      })
+
+    const unsub = subscribeShopData(role, {
+      onInventoryPublic: (items) => {
+        setInventory(mergePricing(items))
+      },
+      onTilesPricing: (pricing) => {
+        pricingMap = pricing
+        setInventory((prev) => mergePricing(prev))
+      },
+      onBills: (bills) => setSavedBills(bills),
+      onReturns: (returns) => setTileReturns(returns),
+      onCounters: (counters) => {
+        if (typeof counters.nextInvoiceSerial === 'number' && counters.nextInvoiceSerial >= 1) {
+          setNextInvoiceSerial(counters.nextInvoiceSerial)
+        }
+      },
+      onExpenses: (exps) => setExpenses(exps),
+      onEmployees: (emps) => setEmployees(emps),
+      onSettings: (settings) => {
+        if (Array.isArray(settings.profitTiers)) {
+          setProfitTiers(settings.profitTiers)
+        }
+      },
+    })
+
+    return () => unsub()
+  }, [user, role])
+
+  // Instant Owner FCM Push Notifications & In-App Toast Banner
+  useEffect(() => {
+    if (!isFirebaseConfigured || !isOwner || !user?.uid) return
+    void registerOwnerNotifications(user.uid, 'owner')
+    const unsub = listenForegroundOwnerNotifications((toast) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      setOwnerToasts((prev) => [{ ...toast, id }, ...prev].slice(0, 4))
+      window.setTimeout(() => {
+        setOwnerToasts((prev) => prev.filter((t) => t.id !== id))
+      }, 7000)
+    })
+    return () => unsub()
+  }, [isOwner, user?.uid])
+
+  // Enforce RBAC tab restriction for Employee mode
+  useEffect(() => {
+    if (isEmployee && !EMPLOYEE_ALLOWED_TABS.includes(activeTab)) {
+      setActiveTab('billing')
+    }
+  }, [isEmployee, activeTab])
+
+  useEffect(() => {
+    if (!isHydratedRef.current) return
     saveInventory(inventory)
   }, [inventory])
 
   useEffect(() => {
+    if (!isHydratedRef.current) return
     saveBills(savedBills)
   }, [savedBills])
 
   useEffect(() => {
+    if (!isHydratedRef.current) return
     saveNextInvoiceSerial(nextInvoiceSerial)
   }, [nextInvoiceSerial])
 
   useEffect(() => {
+    if (!isHydratedRef.current) return
     saveProfitTiers(profitTiers)
   }, [profitTiers])
 
   useEffect(() => {
+    if (!isHydratedRef.current) return
     saveTileReturns(tileReturns)
   }, [tileReturns])
 
   useEffect(() => {
+    if (!isHydratedRef.current) return
     saveEmployees(employees)
   }, [employees])
 
   useEffect(() => {
+    if (!isHydratedRef.current) return
     saveExpenses(expenses)
   }, [expenses])
 
@@ -458,7 +586,16 @@ export default function App() {
     setCarryOverNote('')
   }
 
+  function executeDeleteSavedBill(billId: string, restoreStock: boolean) {
+    const target = savedBills.find((b) => b.id === billId)
+    if (restoreStock && target) {
+      setInventory((prev) => restoreInventoryFromBill(prev, target))
+    }
+    setSavedBills((prev) => prev.filter((b) => b.id !== billId))
+  }
+
   function handleDeleteSavedBill(billId: string, restoreStock: boolean) {
+    if (!isOwner) return
     const target = savedBills.find((b) => b.id === billId)
     if (target) {
       const paymentCount = target.creditPayments?.length ?? 0
@@ -474,19 +611,25 @@ export default function App() {
         ]
           .filter(Boolean)
           .join(' and ')
-        if (
-          !window.confirm(
-            `Deleting this bill will permanently erase its ${historyParts} history and alter the customer credit ledger. Continue?`,
-          )
-        ) {
-          return
-        }
+        setPendingDeleteBill({
+          billId,
+          invoiceNumber: target.invoiceNumber,
+          restoreStock,
+          historyParts,
+        })
+        return
       }
     }
-    if (restoreStock && target) {
-      setInventory((prev) => restoreInventoryFromBill(prev, target))
-    }
-    setSavedBills((prev) => prev.filter((b) => b.id !== billId))
+    executeDeleteSavedBill(billId, restoreStock)
+  }
+
+  function handleConfirmDeleteBill() {
+    if (!pendingDeleteBill || !isOwner) return
+    executeDeleteSavedBill(
+      pendingDeleteBill.billId,
+      pendingDeleteBill.restoreStock,
+    )
+    setPendingDeleteBill(null)
   }
 
   function handleRecordStandaloneReturn(record: TileReturnRecord) {
@@ -501,6 +644,7 @@ export default function App() {
   }
 
   function handleDeleteStandaloneReturn(returnId: string) {
+    if (!isOwner) return
     const target = tileReturns.find((r) => r.id === returnId)
     if (target && target.boxesReturned > 0) {
       setInventory((prev) =>
@@ -522,6 +666,7 @@ export default function App() {
   }
 
   function handleExportFullBackup() {
+    if (!isOwner) return
     const backup = createFullShopBackup(
       inventory,
       savedBills,
@@ -547,6 +692,7 @@ export default function App() {
   }
 
   function handleRestoreBackupFile(e: React.ChangeEvent<HTMLInputElement>) {
+    if (!isOwner) return
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
@@ -562,30 +708,43 @@ export default function App() {
           )
           return
         }
-        if (
-          !window.confirm(
-            'Replace ALL current shop data with this backup? This cannot be undone.',
-          )
-        ) {
-          return
-        }
-        handleResetBillDraft()
-        setInventory(valid.inventory)
-        setSavedBills(valid.bills)
-        setNextInvoiceSerial(valid.nextInvoiceSerial)
-        setProfitTiers(valid.profitTiers)
-        setTileReturns(valid.tileReturns ?? [])
-        setEmployees(valid.employees ?? [])
-        setExpenses(valid.expenses ?? [])
-        showBackupMsg(
-          'ok',
-          `Restored full shop backup: ${valid.inventory.length} tiles & ${valid.bills.length} bills loaded.`,
-        )
+        setPendingRestore(valid)
       } catch {
         showBackupMsg('err', 'Could not read JSON backup file.')
       }
     }
     reader.readAsText(file)
+  }
+
+  function handleConfirmRestoreBackup() {
+    if (!pendingRestore || !isOwner) return
+    const valid = pendingRestore
+    setPendingRestore(null)
+    handleResetBillDraft()
+    setInventory(valid.inventory)
+    setSavedBills(valid.bills)
+    setNextInvoiceSerial(valid.nextInvoiceSerial)
+    setProfitTiers(valid.profitTiers)
+    setTileReturns(valid.tileReturns ?? [])
+    setEmployees(valid.employees ?? [])
+    setExpenses(valid.expenses ?? [])
+    showBackupMsg(
+      'ok',
+      `Restored full shop backup: ${valid.inventory.length} tiles & ${valid.bills.length} bills loaded.`,
+    )
+  }
+
+  function handleLoadSampleData() {
+    if (!isOwner || inventory.length > 0) return
+    const sample = createSampleInventorySeed()
+    setInventory(sample)
+    if (isFirebaseConfigured) {
+      void loadSampleDataToFirestore()
+    }
+    showBackupMsg(
+      'ok',
+      `Loaded ${sample.length} sample tiles into stock inventory.`,
+    )
   }
 
   function handleRecordCreditPayment(
@@ -595,12 +754,14 @@ export default function App() {
     mode: 'Cash' | 'UPI',
     note?: string,
   ) {
+    if (!isOwner) return
     setSavedBills((prev) =>
       applyCustomerCreditPayment(prev, personKey, amount, date, mode, note),
     )
   }
 
   function handleMarkCreditReminded(personKey: string, reminderDate: string) {
+    if (!isOwner) return
     setSavedBills((prev) =>
       markCustomerCreditReminded(prev, personKey, reminderDate),
     )
@@ -623,15 +784,82 @@ export default function App() {
     [inventory],
   )
 
+  if (authLoading) {
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'var(--bg, #f4f1ec)',
+          color: 'var(--ink, #1c1917)',
+          fontWeight: 600,
+          fontSize: '0.95rem',
+        }}
+      >
+        Loading Sri Rangam Traders...
+      </div>
+    )
+  }
+
+  if (!user || !role) {
+    return <LoginScreen />
+  }
+
   return (
     <>
+      <style>{`
+        .mobile-bottom-nav {
+          display: none;
+        }
+        @media (max-width: 767px) {
+          .app-shell {
+            padding-bottom: 84px;
+          }
+          .mobile-bottom-nav {
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 60;
+            display: flex;
+            align-items: stretch;
+            justify-content: space-around;
+            background: #ffffff;
+            border-top: 1px solid var(--border, #e5e0d8);
+            box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+            padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+          }
+          .mobile-bottom-btn {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 3px;
+            background: transparent;
+            border: none;
+            padding: 6px 4px;
+            font-size: 0.72rem;
+            font-weight: 600;
+            color: var(--ink-muted, #57534e);
+            cursor: pointer;
+            border-radius: 8px;
+          }
+          .mobile-bottom-btn.active {
+            color: var(--accent, #b45309);
+            background: rgba(180, 83, 9, 0.08);
+          }
+        }
+      `}</style>
       <div className="app-shell">
         {/* Top Bar */}
         <header className="topbar no-print">
           <button
             type="button"
             className="brand brand-btn"
-            onClick={() => setActiveTab('home')}
+            onClick={() => setActiveTab(isOwner ? 'home' : 'billing')}
           >
             <div className="brand-mark">
               <Grid2x2 size={22} />
@@ -643,7 +871,7 @@ export default function App() {
           </button>
 
           <div className="topbar-actions">
-            {(activeTab === 'home' || activeTab === 'summary') && (
+            {isOwner && (activeTab === 'home' || activeTab === 'summary') && (
               <>
                 <input
                   ref={fullBackupInputRef}
@@ -694,19 +922,55 @@ export default function App() {
                 </button>
               </>
             )}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '4px 10px',
+                borderRadius: 999,
+                background: 'rgba(255, 255, 255, 0.14)',
+                fontSize: '0.78rem',
+              }}
+            >
+              <span
+                style={{
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.04em',
+                  color: isOwner ? '#fde68a' : '#bae6fd',
+                }}
+              >
+                {isOwner ? 'Owner' : 'Employee'}
+              </span>
+              <span style={{ opacity: 0.9 }}>
+                {displayName || user.email}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-outline-light"
+              onClick={() => void signOutUser()}
+              title="Sign Out"
+            >
+              <LogOut size={15} />
+              Sign Out
+            </button>
           </div>
         </header>
 
         {/* Main Navigation Tabs */}
         <nav className="mode-tabs no-print" aria-label="Main navigation">
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'home' ? 'active' : ''}`}
-            onClick={() => setActiveTab('home')}
-          >
-            <Home size={16} />
-            Home
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              className={`mode-tab ${activeTab === 'home' ? 'active' : ''}`}
+              onClick={() => setActiveTab('home')}
+            >
+              <Home size={16} />
+              Home
+            </button>
+          )}
           <button
             type="button"
             className={`mode-tab ${activeTab === 'rooms' ? 'active' : ''}`}
@@ -715,14 +979,16 @@ export default function App() {
             <Layers size={16} />
             Estimate
           </button>
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'bathroom' ? 'active' : ''}`}
-            onClick={() => setActiveTab('bathroom')}
-          >
-            <Bath size={16} />
-            Bathroom
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              className={`mode-tab ${activeTab === 'bathroom' ? 'active' : ''}`}
+              onClick={() => setActiveTab('bathroom')}
+            >
+              <Bath size={16} />
+              Bathroom
+            </button>
+          )}
           <button
             type="button"
             className={`mode-tab ${activeTab === 'billing' ? 'active' : ''}`}
@@ -753,22 +1019,26 @@ export default function App() {
               <span className="mode-tab-badge warn">{lowStockCount}</span>
             )}
           </button>
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'expenses' ? 'active' : ''}`}
-            onClick={() => setActiveTab('expenses')}
-          >
-            <Users size={16} />
-            Expenses
-          </button>
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'summary' ? 'active' : ''}`}
-            onClick={() => setActiveTab('summary')}
-          >
-            <BarChart3 size={16} />
-            Summary
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              className={`mode-tab ${activeTab === 'expenses' ? 'active' : ''}`}
+              onClick={() => setActiveTab('expenses')}
+            >
+              <Users size={16} />
+              Expenses
+            </button>
+          )}
+          {isOwner && (
+            <button
+              type="button"
+              className={`mode-tab ${activeTab === 'summary' ? 'active' : ''}`}
+              onClick={() => setActiveTab('summary')}
+            >
+              <BarChart3 size={16} />
+              Summary
+            </button>
+          )}
         </nav>
 
         {backupBanner && (
@@ -781,7 +1051,47 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'home' && (
+        {isOwner && inventory.length === 0 && (
+          <div
+            className="card no-print"
+            style={{
+              marginBottom: 18,
+              padding: '14px 18px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+              borderLeft: '4px solid var(--accent, #b45309)',
+            }}
+          >
+            <div>
+              <strong style={{ fontSize: '0.94rem' }}>
+                Stock inventory is empty
+              </strong>
+              <p
+                style={{
+                  margin: '2px 0 0',
+                  fontSize: '0.82rem',
+                  color: 'var(--ink-muted, #57534e)',
+                }}
+              >
+                Add tiles in Inventory, restore a backup, or load starter sample
+                tiles to test billing.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-light"
+              onClick={handleLoadSampleData}
+            >
+              <Sparkles size={15} />
+              Load Sample Data
+            </button>
+          </div>
+        )}
+
+        {isOwner && activeTab === 'home' && (
           <HomeTab
             inventory={inventory}
             bills={savedBills}
@@ -1320,14 +1630,16 @@ export default function App() {
           </div>
         )}
 
-        <div style={{ display: activeTab === 'bathroom' ? 'block' : 'none' }}>
-          <BathroomConceptCalculator
-            linkedBathrooms={linkedBathrooms}
-            otherRoomsCount={otherRoomsCount}
-            selectionSignal={bathSelectionSignal}
-            onProceedToBilling={handleProceedFromBathroom}
-          />
-        </div>
+        {isOwner && (
+          <div style={{ display: activeTab === 'bathroom' ? 'block' : 'none' }}>
+            <BathroomConceptCalculator
+              linkedBathrooms={linkedBathrooms}
+              otherRoomsCount={otherRoomsCount}
+              selectionSignal={bathSelectionSignal}
+              onProceedToBilling={handleProceedFromBathroom}
+            />
+          </div>
+        )}
 
         {activeTab === 'billing' && (
           <BillingTab
@@ -1347,6 +1659,7 @@ export default function App() {
             onResetBillDraft={handleResetBillDraft}
             carryOverNote={carryOverNote}
             todayDate={todayISO()}
+            isEmployeeMode={isEmployee}
           />
         )}
 
@@ -1354,9 +1667,11 @@ export default function App() {
           <ReturnsTab
             inventory={inventory}
             tileReturns={tileReturns}
+            savedBills={savedBills}
             todayDate={todayISO()}
             onRecordReturn={handleRecordStandaloneReturn}
             onDeleteReturn={handleDeleteStandaloneReturn}
+            isEmployeeMode={isEmployee}
           />
         )}
 
@@ -1364,10 +1679,12 @@ export default function App() {
           <StockInventoryTab
             inventory={inventory}
             onChangeInventory={setInventory}
+            savedBills={savedBills}
+            isEmployeeMode={isEmployee}
           />
         )}
 
-        {activeTab === 'expenses' && (
+        {isOwner && activeTab === 'expenses' && (
           <ExpensesTab
             employees={employees}
             onChangeEmployees={setEmployees}
@@ -1380,7 +1697,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'summary' && (
+        {isOwner && activeTab === 'summary' && (
           <BillSummaryTab
             bills={savedBills}
             inventory={inventory}
@@ -1393,6 +1710,223 @@ export default function App() {
           />
         )}
       </div>
+
+      {/* Owner In-App Push Notification Toasts */}
+      {isOwner && ownerToasts.length > 0 && (
+        <div className="owner-toast-stack no-print" aria-live="polite">
+          {ownerToasts.map((t) => (
+            <div key={t.id} className="toast-banner">
+              <div>
+                <strong>{t.title}</strong>
+                <div>{t.body}</div>
+              </div>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Dismiss notification"
+                onClick={() =>
+                  setOwnerToasts((prev) => prev.filter((item) => item.id !== t.id))
+                }
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="mobile-bottom-nav no-print" aria-label="Mobile quick navigation">
+        <button
+          type="button"
+          className={`mobile-bottom-btn ${activeTab === 'billing' ? 'active' : ''}`}
+          onClick={() => setActiveTab('billing')}
+        >
+          <Receipt size={18} />
+          <span>Billing</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-bottom-btn ${activeTab === 'rooms' ? 'active' : ''}`}
+          onClick={() => setActiveTab('rooms')}
+        >
+          <Layers size={18} />
+          <span>Estimate</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-bottom-btn ${activeTab === 'inventory' ? 'active' : ''}`}
+          onClick={() => setActiveTab('inventory')}
+        >
+          <Package size={18} />
+          <span>Stock</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-bottom-btn ${activeTab === 'returns' ? 'active' : ''}`}
+          onClick={() => setActiveTab('returns')}
+        >
+          <RotateCcw size={18} />
+          <span>Returns</span>
+        </button>
+        {isOwner && (
+          <button
+            type="button"
+            className={`mobile-bottom-btn ${activeTab === 'summary' ? 'active' : ''}`}
+            onClick={() => setActiveTab('summary')}
+          >
+            <BarChart3 size={18} />
+            <span>Summary</span>
+          </button>
+        )}
+      </nav>
+
+      {/* Backup Restore Confirmation Modal with Diff Preview */}
+      {isOwner && pendingRestore && (
+        <div
+          className="bill-modal-backdrop no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="restore-modal-title"
+        >
+          <div className="bill-modal-box" style={{ maxWidth: 480 }}>
+            <div className="bill-modal-header">
+              <div>
+                <span className="bill-modal-tag">Backup Restore Preview</span>
+                <h3 id="restore-modal-title" style={{ margin: '6px 0 0' }}>
+                  Replace Current Shop Data?
+                </h3>
+              </div>
+            </div>
+            <p
+              style={{
+                fontSize: '0.88rem',
+                color: 'var(--ink-muted, #57534e)',
+                margin: '10px 0 14px',
+              }}
+            >
+              Review the differences below before restoring. This will overwrite
+              all current local shop data and cannot be undone.
+            </p>
+            <div className="summary-table-wrap" style={{ marginBottom: 16 }}>
+              <table className="summary-table">
+                <thead>
+                  <tr>
+                    <th>Dataset</th>
+                    <th className="num">Current</th>
+                    <th className="num">Backup</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Tiles in Stock</td>
+                    <td className="num mono">{inventory.length}</td>
+                    <td className="num mono">{pendingRestore.inventory.length}</td>
+                  </tr>
+                  <tr>
+                    <td>Saved Bills</td>
+                    <td className="num mono">{savedBills.length}</td>
+                    <td className="num mono">{pendingRestore.bills.length}</td>
+                  </tr>
+                  <tr>
+                    <td>Tile Returns</td>
+                    <td className="num mono">{tileReturns.length}</td>
+                    <td className="num mono">
+                      {(pendingRestore.tileReturns ?? []).length}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Employees</td>
+                    <td className="num mono">{employees.length}</td>
+                    <td className="num mono">
+                      {(pendingRestore.employees ?? []).length}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Expenses</td>
+                    <td className="num mono">{expenses.length}</td>
+                    <td className="num mono">
+                      {(pendingRestore.expenses ?? []).length}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Next Invoice #</td>
+                    <td className="num mono">{nextInvoiceSerial}</td>
+                    <td className="num mono">
+                      {pendingRestore.nextInvoiceSerial}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div className="bill-modal-actions">
+              <button
+                type="button"
+                className="btn btn-light"
+                onClick={() => setPendingRestore(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleConfirmRestoreBackup}
+              >
+                Confirm Restore
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Destructive Bill Delete Confirmation Modal */}
+      {isOwner && pendingDeleteBill && (
+        <div
+          className="bill-modal-backdrop no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-bill-modal-title"
+        >
+          <div className="bill-modal-box" style={{ maxWidth: 440 }}>
+            <div className="bill-modal-header">
+              <div>
+                <span className="bill-modal-tag">Confirm Permanent Delete</span>
+                <h3 id="delete-bill-modal-title" style={{ margin: '6px 0 0' }}>
+                  Delete Invoice {pendingDeleteBill.invoiceNumber}?
+                </h3>
+              </div>
+            </div>
+            <p
+              style={{
+                fontSize: '0.88rem',
+                color: 'var(--ink-muted, #57534e)',
+                margin: '10px 0 18px',
+              }}
+            >
+              Deleting this bill will permanently erase its{' '}
+              <strong>{pendingDeleteBill.historyParts}</strong> history and
+              alter the customer credit ledger.
+            </p>
+            <div className="bill-modal-actions">
+              <button
+                type="button"
+                className="btn btn-light"
+                onClick={() => setPendingDeleteBill(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-dark"
+                onClick={handleConfirmDeleteBill}
+              >
+                <Trash2 size={15} />
+                Delete Permanently
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 }

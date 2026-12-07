@@ -154,7 +154,24 @@ export default function BillSummaryTab({
               <select
                 id="sum-year"
                 value={selectedYear}
-                onChange={(e) => setSelectedYear(e.target.value)}
+                onChange={(e) => {
+                  const newYear = e.target.value
+                  setSelectedYear(newYear)
+                  if (!selectedMonth.startsWith(`${newYear}-`)) {
+                    const currentMM = selectedMonth.slice(5, 7) || '01'
+                    const candidate = `${newYear}-${currentMM}`
+                    const matchingInYear = report.availableMonths.filter((m) =>
+                      m.startsWith(`${newYear}-`),
+                    )
+                    if (report.availableMonths.includes(candidate)) {
+                      setSelectedMonth(candidate)
+                    } else if (matchingInYear.length > 0) {
+                      setSelectedMonth(matchingInYear[0])
+                    } else {
+                      setSelectedMonth(candidate)
+                    }
+                  }
+                }}
               >
                 {report.availableYears.map((y) => (
                   <option key={y} value={y}>
@@ -458,6 +475,34 @@ export default function BillSummaryTab({
           </div>
         </div>
 
+        {/* Total Outstanding Locked Margin (All-Time) */}
+        <div className="sum-kpi-card">
+          <div className="sum-kpi-top">
+            <span className="sum-kpi-label">
+              Total Outstanding Locked Margin
+            </span>
+            <CreditCard size={16} color="var(--accent)" />
+          </div>
+          <div
+            className="sum-kpi-val mono"
+            style={{
+              color: report.totalOutstandingLockedMargin.gt(0)
+                ? 'var(--accent)'
+                : 'var(--emerald)',
+            }}
+          >
+            {formatINRExactTwoDecimals(report.totalOutstandingLockedMargin)}
+          </div>
+          <div className="sum-kpi-sub mono">
+            {report.outstandingLockedMarginBillCount}{' '}
+            {report.outstandingLockedMarginBillCount === 1 ? 'bill' : 'bills'}{' '}
+            with locked profit (all months)
+          </div>
+          <div className="sum-kpi-compare">
+            <span>Unlocks automatically as credit payments are collected</span>
+          </div>
+        </div>
+
         {/* Pure Net Profit In Hand KPI */}
         <div className="sum-kpi-card">
           <div className="sum-kpi-top">
@@ -710,7 +755,10 @@ export default function BillSummaryTab({
                     type="button"
                     className={`bar-col clickable ${isSelected ? 'selected' : ''}`}
                     title={`${formatMonthLabel(pt.monthKey)}: ${formatINRExactTwoDecimals(pt.revenue)} (${pt.boxes} boxes, ${pt.billCount} bills)`}
-                    onClick={() => setSelectedMonth(pt.monthKey)}
+                    onClick={() => {
+                      setSelectedMonth(pt.monthKey)
+                      setSelectedYear(pt.monthKey.slice(0, 4))
+                    }}
                   >
                     <div className="bar-track">
                       <div
@@ -792,7 +840,9 @@ export default function BillSummaryTab({
                         <div className="mix-bar">
                           <div
                             className="mix-fill"
-                            style={{ width: `${Math.min(100, sz.sharePct)}%` }}
+                            style={{
+                              width: `${Math.max(0, Math.min(100, sz.sharePct))}%`,
+                            }}
                           />
                         </div>
                       </div>
@@ -813,27 +863,56 @@ export default function BillSummaryTab({
           </div>
           <div className="card-body">
             <div className="sum-sub-heading">Payment Mode Split</div>
-            {report.paymentBreakdown.map((pm) => (
-              <div key={pm.mode} className="mix-row">
-                <div className="mix-top">
-                  <strong>
-                    {pm.mode} ({pm.billCount})
-                  </strong>
-                  <span className="mono">
-                    {formatINRExactTwoDecimals(pm.revenue)} (
-                    {pm.sharePct.toFixed(0)}%)
-                  </span>
+            {report.paymentBreakdown.map((pm) => {
+              const clampedSharePct = Math.max(0, Math.min(100, pm.sharePct))
+              const clampedRevenue = pm.revenue.lt(0) ? pm.revenue.abs() : pm.revenue
+              const isNegative = pm.revenue.lt(0)
+              return (
+                <div key={pm.mode} className="mix-row">
+                  <div className="mix-top">
+                    <strong>
+                      {pm.mode} ({pm.billCount})
+                    </strong>
+                    <span className="mono">
+                      {isNegative ? '−' : ''}
+                      {formatINRExactTwoDecimals(clampedRevenue)} (
+                      {clampedSharePct.toFixed(0)}%)
+                    </span>
+                  </div>
+                  <div className="mix-bar">
+                    <div
+                      className={`mix-fill ${
+                        pm.mode === 'Credit / Balance' ? 'credit' : ''
+                      }`}
+                      style={{ width: `${clampedSharePct}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="mix-bar">
-                  <div
-                    className={`mix-fill ${
-                      pm.mode === 'Credit / Balance' ? 'credit' : ''
-                    }`}
-                    style={{ width: `${Math.min(100, pm.sharePct)}%` }}
-                  />
+              )
+            })}
+            {tileReturns.length > 0 && (() => {
+              const totalRefunded = tileReturns.reduce(
+                (sum, r) =>
+                  sum.plus(parseNonNegativeDecimal(r.amountReturnedTotal)),
+                parseNonNegativeDecimal('0'),
+              )
+              if (totalRefunded.lte(0)) return null
+              return (
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: '0.78rem',
+                    color: 'var(--danger)',
+                    marginTop: 6,
+                  }}
+                >
+                  Return Refunds Deducted: −
+                  {formatINRExactTwoDecimals(totalRefunded)} (
+                  {tileReturns.length}{' '}
+                  {tileReturns.length === 1 ? 'return' : 'returns'})
                 </div>
-              </div>
-            ))}
+              )
+            })()}
 
             {report.pendingCreditBills.length > 0 && (
               <div style={{ marginTop: 16 }}>

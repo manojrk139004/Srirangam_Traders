@@ -4,11 +4,13 @@ import {
   CheckCircle2,
   RotateCcw,
   Trash2,
+  X,
 } from 'lucide-react'
 import {
   analyzeStandaloneTileReturn,
   type InventoryItem,
   matchTilesByPrefix,
+  type SavedBill,
   type TileReturnRecord,
 } from '../lib/inventoryStore'
 import {
@@ -17,12 +19,19 @@ import {
 } from '../lib/tileCalculator'
 import Decimal from 'decimal.js'
 
+export type ReturnRefundMode =
+  | 'Cash'
+  | 'UPI'
+  | 'Adjust Against Pending Credit'
+
 interface ReturnsTabProps {
   inventory: InventoryItem[]
   tileReturns: TileReturnRecord[]
   todayDate: string
   onRecordReturn: (record: TileReturnRecord) => void
   onDeleteReturn: (returnId: string) => void
+  savedBills?: SavedBill[]
+  isEmployeeMode?: boolean
 }
 
 function sanitizeDecimal(raw: string): string | null {
@@ -35,6 +44,12 @@ function sanitizeWholeInt(raw: string): string | null {
   if (raw === '') return ''
   if (/^\d*$/.test(raw)) return raw
   return null
+}
+
+function normalizeDecimalOnBlur(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  return parseNonNegativeDecimal(trimmed).toFixed(2)
 }
 
 const REASON_PRESETS = [
@@ -50,6 +65,8 @@ export default function ReturnsTab({
   todayDate,
   onRecordReturn,
   onDeleteReturn,
+  savedBills = [],
+  isEmployeeMode = false,
 }: ReturnsTabProps) {
   const [tileQuery, setTileQuery] = useState('')
   const [selectedTileId, setSelectedTileId] = useState<string | null>(null)
@@ -57,9 +74,13 @@ export default function ReturnsTab({
   const [boxesStr, setBoxesStr] = useState('1')
   const [sellingRateStr, setSellingRateStr] = useState('')
   const [amountPaidBackStr, setAmountPaidBackStr] = useState('')
-  const [refundMode, setRefundMode] = useState<'Cash' | 'UPI'>('Cash')
+  const [refundMode, setRefundMode] = useState<ReturnRefundMode>('Cash')
   const [returnDate, setReturnDate] = useState(todayDate)
   const [reason, setReason] = useState('')
+  const [linkedBillId, setLinkedBillId] = useState('')
+  const [overRefundOverrideReason, setOverRefundOverrideReason] = useState('')
+  const [deleteConfirmRecord, setDeleteConfirmRecord] =
+    useState<TileReturnRecord | null>(null)
   const [banner, setBanner] = useState('')
 
   const selectedTile = useMemo(
@@ -84,6 +105,45 @@ export default function ReturnsTab({
     [selectedTile, boxesNum, amountPaidBackStr, sellingRateStr],
   )
 
+  const linkedBill = useMemo(
+    () => savedBills.find((b) => b.id === linkedBillId) ?? null,
+    [savedBills, linkedBillId],
+  )
+
+  const linkedBillMatch = useMemo(() => {
+    if (!linkedBill || !selectedTile) return null
+    const matchingItems = linkedBill.items.filter(
+      (it) =>
+        it.inventoryItemId === selectedTile.id ||
+        it.tileDesignName.trim().toLowerCase() ===
+          selectedTile.name.trim().toLowerCase(),
+    )
+    const netReturnableBoxes = matchingItems.reduce((sum, it) => sum + it.boxes, 0)
+    const billedValueForTile = matchingItems.reduce(
+      (sum, it) => sum.plus(parseNonNegativeDecimal(it.lineTotal)),
+      new Decimal(0),
+    )
+    const billGrandTotal = parseNonNegativeDecimal(linkedBill.grandTotal)
+    return {
+      netReturnableBoxes,
+      billedValueForTile:
+        billedValueForTile.gt(0) ? billedValueForTile : billGrandTotal,
+    }
+  }, [linkedBill, selectedTile])
+
+  const exceedsSellingValue = !isEmployeeMode && analysis.status === 'overpaid'
+  const exceedsLinkedBillBoxes = Boolean(
+    linkedBillMatch && boxesNum > linkedBillMatch.netReturnableBoxes,
+  )
+  const exceedsLinkedBillValue = Boolean(
+    !isEmployeeMode &&
+      linkedBillMatch &&
+      analysis.amountReturnedTotal.gt(linkedBillMatch.billedValueForTile),
+  )
+  const needsOverRefundOverride =
+    exceedsSellingValue || exceedsLinkedBillBoxes || exceedsLinkedBillValue
+  const hasOverRefundOverride = overRefundOverrideReason.trim().length > 0
+
   const totals = useMemo(() => {
     let totalBoxes = 0
     let totalRefunded = new Decimal(0)
@@ -107,22 +167,41 @@ export default function ReturnsTab({
   function handleSelectTile(tile: InventoryItem) {
     setSelectedTileId(tile.id)
     setTileQuery(tile.name)
-    setSellingRateStr(tile.defaultRate || '')
+    if (!isEmployeeMode) {
+      setSellingRateStr(tile.defaultRate || '')
+    }
     setDropdownOpen(false)
     setBanner('')
   }
 
+  const canConfirm = Boolean(
+    selectedTile &&
+      boxesNum > 0 &&
+      (!needsOverRefundOverride || (!isEmployeeMode && hasOverRefundOverride)),
+  )
+
   function handleConfirmReturn(e: React.FormEvent) {
     e.preventDefault()
-    if (!selectedTile || boxesNum <= 0) return
+    if (!selectedTile || boxesNum <= 0 || !canConfirm) return
 
-    const finalReason =
+    const baseReason =
       reason.trim() ||
-      (analysis.status === 'deducted'
-        ? 'Handling / delay deduction'
-        : analysis.status === 'full_refund'
-          ? 'Full refund'
-          : 'Customer tile return')
+      (isEmployeeMode
+        ? 'Customer tile return'
+        : analysis.status === 'deducted'
+          ? 'Handling / delay deduction'
+          : analysis.status === 'full_refund'
+            ? 'Full refund'
+            : 'Customer tile return')
+
+    const reasonParts = [baseReason]
+    if (linkedBill) {
+      reasonParts.push(`Invoice: ${linkedBill.invoiceNumber}`)
+    }
+    if (needsOverRefundOverride && hasOverRefundOverride) {
+      reasonParts.push(`Owner Override: ${overRefundOverrideReason.trim()}`)
+    }
+    const finalReason = reasonParts.join(' · ')
 
     const record: TileReturnRecord = {
       id: `tret-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -131,20 +210,34 @@ export default function ReturnsTab({
       tileDesignName: selectedTile.name,
       tileSize: selectedTile.size,
       boxesReturned: boxesNum,
-      amountReturnedTotal: analysis.amountReturnedTotal.toFixed(2),
-      returnedPerBox: analysis.returnedPerBox.toFixed(2),
-      normalSellingRate: analysis.sellingRate.toFixed(2),
-      factoryRate: analysis.factoryRate.toFixed(2),
-      handlingRetainedTotal: analysis.handlingRetainedTotal.toFixed(2),
-      handlingRetainedPerBox: analysis.handlingRetainedPerBox.toFixed(2),
+      amountReturnedTotal: isEmployeeMode
+        ? '0.00'
+        : analysis.amountReturnedTotal.toFixed(2),
+      returnedPerBox: isEmployeeMode
+        ? '0.00'
+        : analysis.returnedPerBox.toFixed(2),
+      normalSellingRate: isEmployeeMode
+        ? '0.00'
+        : analysis.sellingRate.toFixed(2),
+      factoryRate: isEmployeeMode ? '0.00' : analysis.factoryRate.toFixed(2),
+      handlingRetainedTotal: isEmployeeMode
+        ? '0.00'
+        : analysis.handlingRetainedTotal.toFixed(2),
+      handlingRetainedPerBox: isEmployeeMode
+        ? '0.00'
+        : analysis.handlingRetainedPerBox.toFixed(2),
       reason: finalReason,
-      refundMode,
+      refundMode: (isEmployeeMode
+        ? 'Cash'
+        : refundMode) as TileReturnRecord['refundMode'],
       createdAt: new Date().toISOString(),
     }
 
     onRecordReturn(record)
     setBanner(
-      `Added +${boxesNum} ${boxesNum === 1 ? 'box' : 'boxes'} of "${selectedTile.name}" back to godown stock · Paid back ${formatINRExactTwoDecimals(analysis.amountReturnedTotal)}.`,
+      isEmployeeMode
+        ? `Added +${boxesNum} ${boxesNum === 1 ? 'box' : 'boxes'} of "${selectedTile.name}" back to godown stock.`
+        : `Added +${boxesNum} ${boxesNum === 1 ? 'box' : 'boxes'} of "${selectedTile.name}" back to godown stock · ${refundMode}: ${formatINRExactTwoDecimals(analysis.amountReturnedTotal)}.`,
     )
     setTileQuery('')
     setSelectedTileId(null)
@@ -152,9 +245,9 @@ export default function ReturnsTab({
     setSellingRateStr('')
     setAmountPaidBackStr('')
     setReason('')
+    setLinkedBillId('')
+    setOverRefundOverrideReason('')
   }
-
-  const canConfirm = Boolean(selectedTile && boxesNum > 0)
 
   return (
     <div className="no-print">
@@ -179,37 +272,43 @@ export default function ReturnsTab({
           </div>
         </div>
 
-        <div className="sum-kpi-card home-kpi">
-          <div className="sum-kpi-top">
-            <span className="sum-kpi-label">Total Paid Back</span>
-          </div>
-          <div className="sum-kpi-val mono">
-            {formatINRExactTwoDecimals(totals.totalRefunded)}
-          </div>
-          <div className="sum-kpi-sub">Cash / UPI returned to customers</div>
-        </div>
+        {!isEmployeeMode && (
+          <>
+            <div className="sum-kpi-card home-kpi">
+              <div className="sum-kpi-top">
+                <span className="sum-kpi-label">Total Paid Back</span>
+              </div>
+              <div className="sum-kpi-val mono">
+                {formatINRExactTwoDecimals(totals.totalRefunded)}
+              </div>
+              <div className="sum-kpi-sub">
+                Cash / UPI / Credit Adj. returned to customers
+              </div>
+            </div>
 
-        <div className="sum-kpi-card home-kpi">
-          <div className="sum-kpi-top">
-            <span className="sum-kpi-label">
-              Handling / Waiting Retained
-            </span>
-          </div>
-          <div
-            className="sum-kpi-val mono"
-            style={{
-              color: totals.totalRetained.gte(0)
-                ? 'var(--emerald)'
-                : 'var(--danger)',
-            }}
-          >
-            {totals.totalRetained.gte(0) ? '+' : '−'}
-            {formatINRExactTwoDecimals(totals.totalRetained.abs())}
-          </div>
-          <div className="sum-kpi-sub">
-            Difference vs normal selling price kept for unloading/delay
-          </div>
-        </div>
+            <div className="sum-kpi-card home-kpi">
+              <div className="sum-kpi-top">
+                <span className="sum-kpi-label">
+                  Handling / Waiting Retained
+                </span>
+              </div>
+              <div
+                className="sum-kpi-val mono"
+                style={{
+                  color: totals.totalRetained.gte(0)
+                    ? 'var(--emerald)'
+                    : 'var(--danger)',
+                }}
+              >
+                {totals.totalRetained.gte(0) ? '+' : '−'}
+                {formatINRExactTwoDecimals(totals.totalRetained.abs())}
+              </div>
+              <div className="sum-kpi-sub">
+                Difference vs normal selling price kept for unloading/delay
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Add Returned Tiles Form */}
@@ -217,7 +316,9 @@ export default function ReturnsTab({
         <div className="card-header">
           <h2 className="card-title">
             <RotateCcw size={18} color="var(--accent)" />
-            Tile Return &amp; Refund Check
+            {isEmployeeMode
+              ? 'Tile Return Stock Log'
+              : 'Tile Return & Refund Check'}
           </h2>
         </div>
 
@@ -280,7 +381,8 @@ export default function ReturnsTab({
                           </div>
                         </div>
                         <span className="opt-count mono">
-                          {tile.boxes} boxes · ₹{tile.defaultRate || '0'}
+                          {tile.boxes} boxes
+                          {!isEmployeeMode && ` · ₹${tile.defaultRate || '0'}`}
                         </span>
                       </button>
                     ))
@@ -297,7 +399,7 @@ export default function ReturnsTab({
                   }}
                 >
                   {selectedTile.size} · Stock: {selectedTile.boxes} boxes
-                  {selectedTile.factoryRate
+                  {!isEmployeeMode && selectedTile.factoryRate
                     ? ` · Factory ₹${selectedTile.factoryRate}`
                     : ''}
                 </div>
@@ -322,63 +424,96 @@ export default function ReturnsTab({
               />
             </div>
 
-            <div>
-              <label className="field-label" htmlFor="ret-sell-rate">
-                Sold Rate (₹)
-              </label>
-              <div className="price-input-wrap" style={{ width: '100%' }}>
-                <span className="price-prefix">₹</span>
-                <input
-                  id="ret-sell-rate"
-                  type="text"
-                  inputMode="decimal"
-                  className="mono"
-                  placeholder="750"
-                  value={sellingRateStr}
-                  onChange={(e) => {
-                    const clean = sanitizeDecimal(e.target.value)
-                    if (clean !== null) setSellingRateStr(clean)
-                  }}
-                />
-              </div>
-            </div>
+            {!isEmployeeMode && (
+              <>
+                <div>
+                  <label className="field-label" htmlFor="ret-sell-rate">
+                    Sold Rate (₹)
+                  </label>
+                  <div className="price-input-wrap" style={{ width: '100%' }}>
+                    <span className="price-prefix">₹</span>
+                    <input
+                      id="ret-sell-rate"
+                      type="text"
+                      inputMode="decimal"
+                      className="mono"
+                      placeholder="750"
+                      value={sellingRateStr}
+                      onChange={(e) => {
+                        const clean = sanitizeDecimal(e.target.value)
+                        if (clean !== null) setSellingRateStr(clean)
+                      }}
+                      onBlur={() =>
+                        setSellingRateStr((v) => normalizeDecimalOnBlur(v))
+                      }
+                    />
+                  </div>
+                </div>
 
-            <div>
-              <label className="field-label" htmlFor="ret-amt-paid">
-                Paid Back (₹)
-              </label>
-              <div className="price-input-wrap" style={{ width: '100%' }}>
-                <span className="price-prefix">₹</span>
-                <input
-                  id="ret-amt-paid"
-                  type="text"
-                  inputMode="decimal"
-                  className="mono"
-                  placeholder="720"
-                  value={amountPaidBackStr}
-                  onChange={(e) => {
-                    const clean = sanitizeDecimal(e.target.value)
-                    if (clean !== null) setAmountPaidBackStr(clean)
-                  }}
-                />
-              </div>
-            </div>
+                <div>
+                  <label className="field-label" htmlFor="ret-amt-paid">
+                    Paid Back (₹)
+                  </label>
+                  <div className="price-input-wrap" style={{ width: '100%' }}>
+                    <span className="price-prefix">₹</span>
+                    <input
+                      id="ret-amt-paid"
+                      type="text"
+                      inputMode="decimal"
+                      className="mono"
+                      placeholder="720"
+                      value={amountPaidBackStr}
+                      onChange={(e) => {
+                        const clean = sanitizeDecimal(e.target.value)
+                        if (clean !== null) setAmountPaidBackStr(clean)
+                      }}
+                      onBlur={() =>
+                        setAmountPaidBackStr((v) => normalizeDecimalOnBlur(v))
+                      }
+                    />
+                  </div>
+                </div>
 
-            <div>
-              <label className="field-label" htmlFor="ret-mode">
-                Refund Mode
-              </label>
-              <select
-                id="ret-mode"
-                value={refundMode}
-                onChange={(e) =>
-                  setRefundMode(e.target.value as 'Cash' | 'UPI')
-                }
-              >
-                <option value="Cash">Cash</option>
-                <option value="UPI">UPI</option>
-              </select>
-            </div>
+                <div>
+                  <label className="field-label" htmlFor="ret-mode">
+                    Refund Mode
+                  </label>
+                  <select
+                    id="ret-mode"
+                    value={refundMode}
+                    onChange={(e) =>
+                      setRefundMode(e.target.value as ReturnRefundMode)
+                    }
+                  >
+                    <option value="Cash">Cash</option>
+                    <option value="UPI">UPI</option>
+                    <option value="Adjust Against Pending Credit">
+                      Adjust Against Pending Credit
+                    </option>
+                  </select>
+                </div>
+              </>
+            )}
+
+            {savedBills.length > 0 && (
+              <div>
+                <label className="field-label" htmlFor="ret-linked-bill">
+                  Linked Invoice (Optional)
+                </label>
+                <select
+                  id="ret-linked-bill"
+                  value={linkedBillId}
+                  onChange={(e) => setLinkedBillId(e.target.value)}
+                >
+                  <option value="">Standalone (No linked bill)</option>
+                  {savedBills.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.invoiceNumber} — {b.customerName} ({b.totalBoxes} boxes)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label className="field-label" htmlFor="ret-date">
@@ -422,7 +557,7 @@ export default function ReturnsTab({
           {selectedTile && boxesNum > 0 && (
             <div
               className={`return-analysis-box ${
-                analysis.status === 'overpaid' ? 'warn' : ''
+                !isEmployeeMode && needsOverRefundOverride ? 'warn' : ''
               }`}
               role="status"
             >
@@ -434,87 +569,130 @@ export default function ReturnsTab({
                     boxes (+{boxesNum})
                   </strong>
                 </div>
-                <div>
-                  <span>Sold Value ({boxesNum} box)</span>
-                  <strong className="mono">
-                    {formatINRExactTwoDecimals(analysis.expectedSellingTotal)}
-                  </strong>
-                </div>
-                <div>
-                  <span>Paid Back ({refundMode})</span>
-                  <strong className="mono">
-                    {formatINRExactTwoDecimals(analysis.amountReturnedTotal)} (
-                    {formatINRExactTwoDecimals(analysis.returnedPerBox)}/box)
-                  </strong>
-                </div>
-                <div>
-                  <span>
-                    {analysis.status === 'overpaid'
-                      ? 'Extra Overpaid'
-                      : 'Retained (Handling / Delay)'}
-                  </span>
-                  <strong
-                    className="mono"
-                    style={{
-                      color:
-                        analysis.status === 'overpaid'
-                          ? 'var(--danger)'
-                          : 'var(--emerald)',
-                    }}
-                  >
-                    {analysis.status === 'overpaid' ? '−' : '+'}
-                    {formatINRExactTwoDecimals(
-                      analysis.handlingRetainedTotal.abs(),
-                    )}{' '}
-                    ({formatINRExactTwoDecimals(analysis.handlingRetainedPerBox.abs())}
-                    /box)
-                  </strong>
-                </div>
+                {!isEmployeeMode && (
+                  <>
+                    <div>
+                      <span>Sold Value ({boxesNum} box)</span>
+                      <strong className="mono">
+                        {formatINRExactTwoDecimals(analysis.expectedSellingTotal)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Paid Back ({refundMode})</span>
+                      <strong className="mono">
+                        {formatINRExactTwoDecimals(analysis.amountReturnedTotal)} (
+                        {formatINRExactTwoDecimals(analysis.returnedPerBox)}/box)
+                      </strong>
+                    </div>
+                    <div>
+                      <span>
+                        {analysis.status === 'overpaid'
+                          ? 'Extra Overpaid'
+                          : 'Retained (Handling / Delay)'}
+                      </span>
+                      <strong
+                        className="mono"
+                        style={{
+                          color:
+                            analysis.status === 'overpaid'
+                              ? 'var(--danger)'
+                              : 'var(--emerald)',
+                        }}
+                      >
+                        {analysis.status === 'overpaid' ? '−' : '+'}
+                        {formatINRExactTwoDecimals(
+                          analysis.handlingRetainedTotal.abs(),
+                        )}{' '}
+                        ({formatINRExactTwoDecimals(analysis.handlingRetainedPerBox.abs())}
+                        /box)
+                      </strong>
+                    </div>
+                  </>
+                )}
               </div>
 
-              <div className="return-analysis-note">
-                {analysis.status === 'deducted' && (
-                  <span>
-                    You kept{' '}
-                    <strong className="mono">
-                      {formatINRExactTwoDecimals(analysis.handlingRetainedTotal)}
-                    </strong>{' '}
-                    ({analysis.handlingRetainedPct.toFixed(1)}%) against the ₹
-                    {analysis.sellingRate.toFixed(0)}/box rate for waiting /
-                    loading / handling.
-                    {analysis.factoryRate.gt(0) && (
-                      <>
-                        {' '}
-                        Factory cost: ₹{analysis.factoryRate.toFixed(0)}/box
-                        {analysis.diffVsFactoryTotal.gte(0)
-                          ? ` (refund is ${formatINRExactTwoDecimals(analysis.diffVsFactoryTotal)} above factory cost).`
-                          : ` (refund is ${formatINRExactTwoDecimals(analysis.diffVsFactoryTotal.abs())} below factory cost!).`}
-                      </>
-                    )}
-                  </span>
-                )}
-                {analysis.status === 'full_refund' && (
-                  <span>
-                    Full selling rate refunded (₹
-                    {analysis.sellingRate.toFixed(0)}/box). ₹0.00 handling
-                    deduction kept.
-                  </span>
-                )}
-                {analysis.status === 'overpaid' && (
+              {!isEmployeeMode && (
+                <div className="return-analysis-note">
+                  {analysis.status === 'deducted' && (
+                    <span>
+                      You kept{' '}
+                      <strong className="mono">
+                        {formatINRExactTwoDecimals(analysis.handlingRetainedTotal)}
+                      </strong>{' '}
+                      ({analysis.handlingRetainedPct.toFixed(1)}%) against the ₹
+                      {analysis.sellingRate.toFixed(0)}/box rate for waiting /
+                      loading / handling.
+                      {analysis.factoryRate.gt(0) && (
+                        <>
+                          {' '}
+                          Factory cost: ₹{analysis.factoryRate.toFixed(0)}/box
+                          {analysis.diffVsFactoryTotal.gte(0)
+                            ? ` (refund is ${formatINRExactTwoDecimals(analysis.diffVsFactoryTotal)} above factory cost).`
+                            : ` (refund is ${formatINRExactTwoDecimals(analysis.diffVsFactoryTotal.abs())} below factory cost!).`}
+                        </>
+                      )}
+                    </span>
+                  )}
+                  {analysis.status === 'full_refund' && (
+                    <span>
+                      Full selling rate refunded (₹
+                      {analysis.sellingRate.toFixed(0)}/box). ₹0.00 handling
+                      deduction kept.
+                    </span>
+                  )}
+                  {needsOverRefundOverride && (
+                    <div style={{ marginTop: 6 }}>
+                      <span style={{ color: 'var(--danger)', fontWeight: 700 }}>
+                        <AlertTriangle
+                          size={14}
+                          style={{ verticalAlign: 'middle', marginRight: 5 }}
+                        />
+                        {exceedsLinkedBillBoxes && linkedBillMatch
+                          ? `Return boxes (${boxesNum}) exceed net returnable boxes (${linkedBillMatch.netReturnableBoxes}) on linked invoice ${linkedBill?.invoiceNumber}. `
+                          : ''}
+                        {exceedsSellingValue
+                          ? `Paid back (${formatINRExactTwoDecimals(analysis.amountReturnedTotal)}) exceeds sold value (${formatINRExactTwoDecimals(analysis.expectedSellingTotal)}). `
+                          : ''}
+                        {exceedsLinkedBillValue && linkedBillMatch
+                          ? `Refund exceeds linked bill value (${formatINRExactTwoDecimals(linkedBillMatch.billedValueForTile)}). `
+                          : ''}
+                        Enter an Owner Override Reason below to proceed.
+                      </span>
+                      <div style={{ marginTop: 8 }}>
+                        <label
+                          className="field-label"
+                          htmlFor="ret-override-reason"
+                        >
+                          Owner Override Reason (Required)
+                        </label>
+                        <input
+                          id="ret-override-reason"
+                          type="text"
+                          placeholder="e.g. Owner approved transport/damage goodwill refund"
+                          value={overRefundOverrideReason}
+                          onChange={(e) =>
+                            setOverRefundOverrideReason(e.target.value)
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {isEmployeeMode && exceedsLinkedBillBoxes && linkedBillMatch && (
+                <div className="return-analysis-note">
                   <span style={{ color: 'var(--danger)', fontWeight: 700 }}>
                     <AlertTriangle
                       size={14}
                       style={{ verticalAlign: 'middle', marginRight: 5 }}
                     />
-                    Paid back{' '}
-                    {formatINRExactTwoDecimals(
-                      analysis.handlingRetainedTotal.abs(),
-                    )}{' '}
-                    MORE than the ₹{analysis.sellingRate.toFixed(0)}/box
-                    selling price! Check the entered amount before confirming.
+                    Return boxes ({boxesNum}) exceed net returnable boxes (
+                    {linkedBillMatch.netReturnableBoxes}) on linked invoice{' '}
+                    {linkedBill?.invoiceNumber}. Ask the Owner to override.
                   </span>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -553,11 +731,15 @@ export default function ReturnsTab({
                   <th>Date</th>
                   <th>Tile Design &amp; Size</th>
                   <th className="num">Boxes (+Stock)</th>
-                  <th className="num">Sold Rate</th>
-                  <th className="num">Paid Back</th>
-                  <th className="num">Retained Diff</th>
-                  <th>Reason / Mode</th>
-                  <th className="num">Action</th>
+                  {!isEmployeeMode && (
+                    <>
+                      <th className="num">Sold Rate</th>
+                      <th className="num">Paid Back</th>
+                      <th className="num">Retained Diff</th>
+                    </>
+                  )}
+                  <th>{isEmployeeMode ? 'Reason' : 'Reason / Mode'}</th>
+                  {!isEmployeeMode && <th className="num">Action</th>}
                 </tr>
               </thead>
               <tbody>
@@ -583,63 +765,71 @@ export default function ReturnsTab({
                       <td className="num mono" style={{ fontWeight: 700, color: 'var(--emerald)' }}>
                         +{r.boxesReturned}
                       </td>
-                      <td className="num mono">
-                        {formatINRExactTwoDecimals(
-                          parseNonNegativeDecimal(r.normalSellingRate),
-                        )}
-                      </td>
-                      <td className="num mono" style={{ fontWeight: 700 }}>
-                        {formatINRExactTwoDecimals(
-                          parseNonNegativeDecimal(r.amountReturnedTotal),
-                        )}
-                        <div
-                          style={{
-                            fontSize: '0.72rem',
-                            color: 'var(--ink-subtle)',
-                            fontWeight: 500,
-                          }}
-                        >
-                          {formatINRExactTwoDecimals(
-                            parseNonNegativeDecimal(r.returnedPerBox),
-                          )}
-                          /box
-                        </div>
-                      </td>
-                      <td
-                        className="num mono"
-                        style={{
-                          fontWeight: 700,
-                          color: retained.gte(0)
-                            ? 'var(--emerald)'
-                            : 'var(--danger)',
-                        }}
-                      >
-                        {retained.gte(0) ? '+' : '−'}
-                        {formatINRExactTwoDecimals(retained.abs())}
-                      </td>
+                      {!isEmployeeMode && (
+                        <>
+                          <td className="num mono">
+                            {formatINRExactTwoDecimals(
+                              parseNonNegativeDecimal(r.normalSellingRate),
+                            )}
+                          </td>
+                          <td className="num mono" style={{ fontWeight: 700 }}>
+                            {formatINRExactTwoDecimals(
+                              parseNonNegativeDecimal(r.amountReturnedTotal),
+                            )}
+                            <div
+                              style={{
+                                fontSize: '0.72rem',
+                                color: 'var(--ink-subtle)',
+                                fontWeight: 500,
+                              }}
+                            >
+                              {formatINRExactTwoDecimals(
+                                parseNonNegativeDecimal(r.returnedPerBox),
+                              )}
+                              /box
+                            </div>
+                          </td>
+                          <td
+                            className="num mono"
+                            style={{
+                              fontWeight: 700,
+                              color: retained.gte(0)
+                                ? 'var(--emerald)'
+                                : 'var(--danger)',
+                            }}
+                          >
+                            {retained.gte(0) ? '+' : '−'}
+                            {formatINRExactTwoDecimals(retained.abs())}
+                          </td>
+                        </>
+                      )}
                       <td>
-                        <span className="cat-pill">{r.refundMode}</span>
+                        {!isEmployeeMode && (
+                          <span className="cat-pill">{r.refundMode}</span>
+                        )}
                         <div
                           style={{
                             fontSize: '0.76rem',
                             color: 'var(--ink-muted)',
-                            marginTop: 3,
+                            marginTop: isEmployeeMode ? 0 : 3,
                           }}
                         >
                           {r.reason}
                         </div>
                       </td>
-                      <td className="num">
-                        <button
-                          type="button"
-                          className="btn-icon"
-                          title="Delete return & reverse added stock"
-                          aria-label={`Delete return entry for ${r.tileDesignName}`}
-                          onClick={() => onDeleteReturn(r.id)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </td>
+                      {!isEmployeeMode && (
+                        <td className="num">
+                          <button
+                            type="button"
+                            className="btn-icon"
+                            title="Delete return & reverse added stock"
+                            aria-label={`Delete return entry for ${r.tileDesignName}`}
+                            onClick={() => setDeleteConfirmRecord(r)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   )
                 })}
@@ -648,6 +838,62 @@ export default function ReturnsTab({
           </div>
         )}
       </section>
+
+      {deleteConfirmRecord && !isEmployeeMode && (
+        <div
+          className="bill-modal-backdrop no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-return-title"
+        >
+          <div className="bill-modal-box" style={{ maxWidth: 440 }}>
+            <div className="bill-modal-header">
+              <div>
+                <div className="bill-modal-tag">Confirm Return Deletion</div>
+                <h3 id="delete-return-title" style={{ margin: '4px 0 0' }}>
+                  Delete Return for {deleteConfirmRecord.tileDesignName}?
+                </h3>
+              </div>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Close delete return modal"
+                onClick={() => setDeleteConfirmRecord(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p style={{ fontSize: '0.9rem', color: 'var(--ink-muted)' }}>
+              Date: <strong className="mono">{deleteConfirmRecord.date}</strong> ·
+              Boxes:{' '}
+              <strong className="mono">
+                +{deleteConfirmRecord.boxesReturned}
+              </strong>{' '}
+              (will be reversed from stock).
+            </p>
+            <div className="bill-modal-actions">
+              <button
+                type="button"
+                className="btn btn-light"
+                onClick={() => setDeleteConfirmRecord(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  onDeleteReturn(deleteConfirmRecord.id)
+                  setDeleteConfirmRecord(null)
+                }}
+              >
+                <Trash2 size={14} />
+                Delete Return Record
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

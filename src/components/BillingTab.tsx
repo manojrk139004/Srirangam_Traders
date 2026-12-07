@@ -6,16 +6,19 @@ import {
   Eye,
   FileText,
   Plus,
+  Printer,
   Receipt,
   RotateCcw,
   SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react'
-import CreditLedgerSection from './CreditLedgerSection'
+import CreditLedgerSection, { type CustomerMasterRecord } from './CreditLedgerSection'
 import {
+  applyBillBoxReturn,
   type BillLineItem,
   calculateBillTotals,
+  computeBillReturnPreview,
   createDefaultProfitTiers,
   evaluateBillProfit,
   formatAutoInvoiceNumber,
@@ -65,6 +68,36 @@ interface BillingTabProps {
   onResetBillDraft: () => void
   carryOverNote?: string
   todayDate: string
+  isEmployeeMode?: boolean
+  onRecordCustomerAdvance?: (
+    personKey: string,
+    amount: string,
+    date: string,
+    mode: 'Cash' | 'UPI',
+    note?: string,
+  ) => void
+  onApplyBillPartialReturn?: (
+    billId: string,
+    updatedBill: SavedBill,
+    updatedInventory: InventoryItem[],
+  ) => void
+  onEditCreditPayment?: (
+    billId: string,
+    paymentId: string,
+    updated: { amount: string; date: string; mode: 'Cash' | 'UPI'; note?: string },
+    auditReason: string,
+  ) => void
+  onReverseCreditPayment?: (
+    billId: string,
+    paymentId: string,
+    auditReason: string,
+  ) => void
+  customers?: CustomerMasterRecord[]
+  onUpdateCustomer?: (
+    customerId: string,
+    updates: { name?: string; phone?: string; villageSite?: string },
+  ) => void
+  customerAdvances?: Record<string, string>
 }
 
 function sanitizeDecimal(value: string): string | null {
@@ -77,6 +110,23 @@ function sanitizeWholeInt(value: string): string | null {
   if (value === '') return ''
   if (/^\d*$/.test(value)) return value
   return null
+}
+
+function normalizeDecimalOnBlur(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed === '') return ''
+  return parseNonNegativeDecimal(trimmed).toFixed(2)
+}
+
+function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [y, m, d] = value.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  )
 }
 
 export default function BillingTab({
@@ -96,6 +146,14 @@ export default function BillingTab({
   onResetBillDraft,
   carryOverNote,
   todayDate,
+  isEmployeeMode = false,
+  onRecordCustomerAdvance,
+  onApplyBillPartialReturn,
+  onEditCreditPayment,
+  onReverseCreditPayment,
+  customers,
+  onUpdateCustomer,
+  customerAdvances,
 }: BillingTabProps) {
   const [openDropdownRowId, setOpenDropdownRowId] = useState<string | null>(
     null,
@@ -112,6 +170,16 @@ export default function BillingTab({
     null,
   )
   const [showThresholdSettings, setShowThresholdSettings] = useState(false)
+  const [isFreeSampleOrWarranty, setIsFreeSampleOrWarranty] = useState(false)
+  const [nonStockLineIds, setNonStockLineIds] = useState<
+    Record<string, boolean>
+  >({})
+  const [recordExcessAsAdvance, setRecordExcessAsAdvance] = useState(false)
+  const [showPartialReturnForm, setShowPartialReturnForm] = useState(false)
+  const [partialReturnQtyByIdx, setPartialReturnQtyByIdx] = useState<
+    Record<number, number>
+  >({})
+  const [partialReturnDate, setPartialReturnDate] = useState(todayDate)
 
   useEffect(() => {
     if (carryOverNote) {
@@ -120,8 +188,17 @@ export default function BillingTab({
       setOverrideFinalTotal('')
       setCreditPayingNow('')
       setCreditPayingMode('Cash')
+      setIsFreeSampleOrWarranty(false)
+      setNonStockLineIds({})
+      setRecordExcessAsAdvance(false)
     }
   }, [carryOverNote])
+
+  useEffect(() => {
+    setShowPartialReturnForm(false)
+    setPartialReturnQtyByIdx({})
+    setPartialReturnDate(todayDate)
+  }, [popupBill?.id, todayDate])
 
   const existingCustomers = useMemo(() => {
     const map = new Map<string, { name: string; phone: string; village: string }>()
@@ -155,12 +232,17 @@ export default function BillingTab({
     [lineItems, inventory, profitTiers, overrideFinalTotal],
   )
 
-  const isCreditMode = header.paymentMode === 'Credit / Balance'
+  const isCreditMode = !isEmployeeMode && header.paymentMode === 'Credit / Balance'
   const rawPayingNowDec = parseNonNegativeDecimal(creditPayingNow)
   const payingNowExceedsTotal =
     isCreditMode && rawPayingNowDec.gt(profitEval.finalTotal)
+  const excessAdvanceDec = payingNowExceedsTotal
+    ? rawPayingNowDec.minus(profitEval.finalTotal)
+    : new Decimal(0)
   const creditPaidNowDec = isCreditMode
-    ? Decimal.min(profitEval.finalTotal, rawPayingNowDec)
+    ? payingNowExceedsTotal
+      ? profitEval.finalTotal
+      : rawPayingNowDec
     : profitEval.finalTotal
   const creditPendingDec = isCreditMode
     ? Decimal.max(0, profitEval.finalTotal.minus(creditPaidNowDec))
@@ -183,10 +265,25 @@ export default function BillingTab({
     })
   }, [lineItems, stockValidation])
 
+  const hasValidDate = isValidIsoDate(header.date)
+  const hasUnlinkedLines = lineItems.some(
+    (line) => !line.inventoryItemId && !nonStockLineIds[line.id],
+  )
+  const hasValidTotal =
+    isEmployeeMode ||
+    profitEval.finalTotal.gt(0) ||
+    isFreeSampleOrWarranty
+  const hasBlockedOverpayment =
+    payingNowExceedsTotal && !recordExcessAsAdvance
+
   const hasStockError = stockIssues.length > 0
   const canConfirm =
     lineItems.length > 0 &&
     totalBoxes > 0 &&
+    hasValidDate &&
+    hasValidTotal &&
+    !hasUnlinkedLines &&
+    !hasBlockedOverpayment &&
     !hasStockError &&
     !confirmedBanner
 
@@ -199,11 +296,20 @@ export default function BillingTab({
               inventoryItemId: tile.id,
               tileDesignQuery: tile.name,
               tileSize: item.isManual && !item.tileSize ? tile.size : item.tileSize,
-              ratePerBox: tile.defaultRate || item.ratePerBox,
+              ratePerBox:
+                item.ratePerBox.trim() !== ''
+                  ? item.ratePerBox
+                  : tile.defaultRate || '',
             }
           : item,
       ),
     )
+    setNonStockLineIds((prev) => {
+      if (!prev[lineId]) return prev
+      const next = { ...prev }
+      delete next[lineId]
+      return next
+    })
     setOpenDropdownRowId(null)
   }
 
@@ -214,7 +320,8 @@ export default function BillingTab({
           ? {
               ...item,
               tileDesignQuery: value,
-              inventoryItemId: null,
+              // Keep inventoryItemId linked while tweaking text unless explicitly cleared to empty
+              inventoryItemId: value.trim() === '' ? null : item.inventoryItemId,
             }
           : item,
       ),
@@ -348,6 +455,26 @@ export default function BillingTab({
     if (!canConfirm) return
     const bill = buildBillSnapshot()
     onConfirmBill(bill)
+    if (
+      payingNowExceedsTotal &&
+      recordExcessAsAdvance &&
+      excessAdvanceDec.gt(0)
+    ) {
+      const personKey = normalizeCreditPersonKey(
+        bill.customerName,
+        bill.customerPhone,
+      )
+      onRecordCustomerAdvance?.(
+        personKey,
+        excessAdvanceDec.toFixed(2),
+        bill.date,
+        creditPayingMode,
+        `Advance from ${bill.invoiceNumber}`,
+      )
+      setActionNote(
+        `Bill ${bill.invoiceNumber} confirmed & excess ${formatINRExactTwoDecimals(excessAdvanceDec)} recorded as Customer Advance.`,
+      )
+    }
     setConfirmedBanner(bill)
     setPopupBill(bill)
   }
@@ -368,14 +495,23 @@ export default function BillingTab({
           </div>
         )}
 
-        <CreditLedgerSection
-          bills={savedBills}
-          referenceDate={todayDate}
-          onRecordPayment={onRecordCreditPayment}
-          onMarkReminded={onMarkCreditReminded}
-          displayPart="reminders-only"
-          onQuickOpenPerson={(pk) => setLedgerPersonToOpen(pk)}
-        />
+        {!isEmployeeMode && (
+          <CreditLedgerSection
+            bills={savedBills}
+            referenceDate={todayDate}
+            onRecordPayment={onRecordCreditPayment}
+            onMarkReminded={onMarkCreditReminded}
+            displayPart="reminders-only"
+            onQuickOpenPerson={(pk) => setLedgerPersonToOpen(pk)}
+            isEmployeeMode={isEmployeeMode}
+            customerAdvances={customerAdvances}
+            onRecordCustomerAdvance={onRecordCustomerAdvance}
+            onEditCreditPayment={onEditCreditPayment}
+            onReverseCreditPayment={onReverseCreditPayment}
+            customers={customers}
+            onUpdateCustomer={onUpdateCustomer}
+          />
+        )}
 
         {confirmedBanner && (
           <div className="bill-confirmed-banner" role="status">
@@ -387,12 +523,18 @@ export default function BillingTab({
                 </strong>
                 <div style={{ fontSize: '0.82rem', color: '#166534' }}>
                   Deducted {confirmedBanner.totalBoxes} boxes from godown
-                  inventory · Grand Total:{' '}
-                  <strong className="mono">
-                    {formatINRExactTwoDecimals(
-                      parseNonNegativeDecimal(confirmedBanner.grandTotal),
-                    )}
-                  </strong>
+                  inventory
+                  {!isEmployeeMode && (
+                    <>
+                      {' '}
+                      · Grand Total:{' '}
+                      <strong className="mono">
+                        {formatINRExactTwoDecimals(
+                          parseNonNegativeDecimal(confirmedBanner.grandTotal),
+                        )}
+                      </strong>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -414,6 +556,9 @@ export default function BillingTab({
                   setOverrideFinalTotal('')
                   setCreditPayingNow('')
                   setCreditPayingMode('Cash')
+                  setIsFreeSampleOrWarranty(false)
+                  setNonStockLineIds({})
+                  setRecordExcessAsAdvance(false)
                   onResetBillDraft()
                 }}
               >
@@ -429,18 +574,22 @@ export default function BillingTab({
             <div>
               <h2 className="card-title">
                 <Receipt size={18} color="var(--accent)" />
-                Customer &amp; Payment
+                {isEmployeeMode
+                  ? 'Customer & Dispatch Details'
+                  : 'Customer & Payment'}
               </h2>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-light"
-                onClick={() => setShowThresholdSettings((s) => !s)}
-              >
-                <SlidersHorizontal size={15} />
-                Profit Thresholds ({tierSummaryLabel})
-              </button>
+              {!isEmployeeMode && (
+                <button
+                  type="button"
+                  className="btn btn-light"
+                  onClick={() => setShowThresholdSettings((s) => !s)}
+                >
+                  <SlidersHorizontal size={15} />
+                  Profit Thresholds ({tierSummaryLabel})
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-light"
@@ -449,6 +598,9 @@ export default function BillingTab({
                   setOverrideFinalTotal('')
                   setCreditPayingNow('')
                   setCreditPayingMode('Cash')
+                  setIsFreeSampleOrWarranty(false)
+                  setNonStockLineIds({})
+                  setRecordExcessAsAdvance(false)
                   onResetBillDraft()
                 }}
               >
@@ -457,7 +609,7 @@ export default function BillingTab({
             </div>
           </div>
 
-          {showThresholdSettings && (
+          {!isEmployeeMode && showThresholdSettings && (
             <div className="profit-settings-drawer">
               <div className="profit-settings-head">
                 <div>
@@ -637,29 +789,32 @@ export default function BillingTab({
                   }
                 />
               </div>
-              <div>
-                <label className="field-label" htmlFor="bill-payment">
-                  Payment Mode
-                </label>
-                <select
-                  id="bill-payment"
-                  value={header.paymentMode}
-                  onChange={(e) => {
-                    const nextMode = e.target.value as PaymentMode
-                    if (nextMode !== 'Credit / Balance') {
-                      setCreditPayingNow('')
-                    }
-                    onChangeHeader({
-                      ...header,
-                      paymentMode: nextMode,
-                    })
-                  }}
-                >
-                  <option value="Cash">Cash</option>
-                  <option value="UPI">UPI</option>
-                  <option value="Credit / Balance">Credit / Balance</option>
-                </select>
-              </div>
+              {!isEmployeeMode && (
+                <div>
+                  <label className="field-label" htmlFor="bill-payment">
+                    Payment Mode
+                  </label>
+                  <select
+                    id="bill-payment"
+                    value={header.paymentMode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as PaymentMode
+                      if (nextMode !== 'Credit / Balance') {
+                        setCreditPayingNow('')
+                        setRecordExcessAsAdvance(false)
+                      }
+                      onChangeHeader({
+                        ...header,
+                        paymentMode: nextMode,
+                      })
+                    }}
+                  >
+                    <option value="Cash">Cash</option>
+                    <option value="UPI">UPI</option>
+                    <option value="Credit / Balance">Credit / Balance</option>
+                  </select>
+                </div>
+              )}
             </div>
 
             {isCreditMode && (
@@ -684,6 +839,9 @@ export default function BillingTab({
                           const clean = sanitizeDecimal(e.target.value)
                           if (clean !== null) setCreditPayingNow(clean)
                         }}
+                        onBlur={() =>
+                          setCreditPayingNow((v) => normalizeDecimalOnBlur(v))
+                        }
                       />
                     </div>
                   </div>
@@ -709,13 +867,44 @@ export default function BillingTab({
                 {payingNowExceedsTotal && (
                   <div
                     style={{
-                      fontSize: '0.75rem',
-                      color: 'var(--accent-hover)',
-                      marginTop: 4,
+                      fontSize: '0.8rem',
+                      color: recordExcessAsAdvance
+                        ? 'var(--emerald)'
+                        : 'var(--danger)',
+                      marginTop: 6,
+                      fontWeight: 600,
                     }}
                   >
-                    Capped at bill total (
-                    {formatINRExactTwoDecimals(profitEval.finalTotal)}).
+                    <div>
+                      Paying Now exceeds bill total (
+                      {formatINRExactTwoDecimals(profitEval.finalTotal)}) by{' '}
+                      <strong className="mono">
+                        {formatINRExactTwoDecimals(excessAdvanceDec)}
+                      </strong>
+                      .
+                    </div>
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        marginTop: 4,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={recordExcessAsAdvance}
+                        onChange={(e) =>
+                          setRecordExcessAsAdvance(e.target.checked)
+                        }
+                      />
+                      <span>
+                        Record excess (
+                        {formatINRExactTwoDecimals(excessAdvanceDec)}) as
+                        Customer Advance
+                      </span>
+                    </label>
                   </div>
                 )}
 
@@ -805,12 +994,16 @@ export default function BillingTab({
                       <th className="num" style={{ width: 95 }}>
                         Boxes
                       </th>
-                      <th className="num" style={{ width: 130 }}>
-                        Rate / Box (₹)
-                      </th>
-                      <th className="num" style={{ width: 130 }}>
-                        Amount (₹)
-                      </th>
+                      {!isEmployeeMode && (
+                        <>
+                          <th className="num" style={{ width: 130 }}>
+                            Rate / Box (₹)
+                          </th>
+                          <th className="num" style={{ width: 130 }}>
+                            Amount (₹)
+                          </th>
+                        </>
+                      )}
                       <th style={{ width: 42 }}></th>
                     </tr>
                   </thead>
@@ -951,7 +1144,7 @@ export default function BillingTab({
                                       </span>
                                       <span className="opt-meta mono">
                                         {tile.size}
-                                        {tile.defaultRate
+                                        {!isEmployeeMode && tile.defaultRate
                                           ? ` · ₹${tile.defaultRate}`
                                           : ''}
                                       </span>
@@ -982,11 +1175,42 @@ export default function BillingTab({
                                 </span>
                               )}
                               {validation?.status === 'none' && (
-                                <span className="stock-badge neutral">
-                                  {line.isManual
-                                    ? 'Manual / non-stock item (or pick tile above)'
-                                    : 'Pick a tile design from godown stock'}
-                                </span>
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 8,
+                                    flexWrap: 'wrap',
+                                  }}
+                                >
+                                  <span className="stock-badge neutral">
+                                    {nonStockLineIds[line.id]
+                                      ? 'Non-Stock Item (Confirmed)'
+                                      : 'Pick a tile design from godown stock'}
+                                  </span>
+                                  <label
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: 4,
+                                      fontSize: '0.75rem',
+                                      fontWeight: 600,
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(nonStockLineIds[line.id])}
+                                      onChange={(e) =>
+                                        setNonStockLineIds((prev) => ({
+                                          ...prev,
+                                          [line.id]: e.target.checked,
+                                        }))
+                                      }
+                                    />
+                                    <span>Non-Stock Item</span>
+                                  </label>
+                                </div>
                               )}
                             </div>
                           </td>
@@ -1010,69 +1234,89 @@ export default function BillingTab({
                               }}
                             />
                           </td>
-                          <td className="num">
-                            <div className="price-input-wrap">
-                              <span className="price-prefix">₹</span>
-                              <input
-                                type="text"
-                                inputMode="decimal"
-                                aria-label={`Rate per box for ${line.label}`}
-                                placeholder="0"
-                                value={line.ratePerBox}
-                                onChange={(e) => {
-                                  const clean = sanitizeDecimal(e.target.value)
-                                  if (clean === null) return
-                                  onChangeLineItems(
-                                    lineItems.map((l) =>
-                                      l.id === line.id
-                                        ? { ...l, ratePerBox: clean }
-                                        : l,
-                                    ),
-                                  )
-                                }}
-                              />
-                            </div>
-                            {(() => {
-                              const lp = profitEval.lineEvaluations[line.id]
-                              if (!lp || !lp.hasFactoryCost) return null
-                              const pctStr =
-                                lp.netProfitPct !== null
-                                  ? `${lp.netProfitPct.toFixed(1)}%`
-                                  : '—'
-                              return (
-                                <div className="row-margin-slot">
-                                  {profitEval.hasOverride && (
-                                    <div className="eff-rate-hint mono">
-                                      Eff: ₹{lp.effectiveRate.toFixed(0)}/box
-                                    </div>
-                                  )}
-                                  {lp.isLoss ? (
-                                    <span className="stock-badge out">
-                                      LOSS: Below factory (₹
-                                      {lp.factoryRate.toFixed(0)}) · {pctStr}
-                                    </span>
-                                  ) : lp.isBelowThreshold ? (
-                                    <span className="stock-badge warn">
-                                      Low Margin: {pctStr} (&lt;{' '}
-                                      {profitEval.thresholdPct}%)
-                                    </span>
-                                  ) : (
-                                    <span className="stock-badge ok">
-                                      Net: {pctStr}
-                                    </span>
-                                  )}
+                          {!isEmployeeMode && (
+                            <>
+                              <td className="num">
+                                <div className="price-input-wrap">
+                                  <span className="price-prefix">₹</span>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    aria-label={`Rate per box for ${line.label}`}
+                                    placeholder="0"
+                                    value={line.ratePerBox}
+                                    onChange={(e) => {
+                                      const clean = sanitizeDecimal(
+                                        e.target.value,
+                                      )
+                                      if (clean === null) return
+                                      onChangeLineItems(
+                                        lineItems.map((l) =>
+                                          l.id === line.id
+                                            ? { ...l, ratePerBox: clean }
+                                            : l,
+                                        ),
+                                      )
+                                    }}
+                                    onBlur={() => {
+                                      const normalized = normalizeDecimalOnBlur(
+                                        line.ratePerBox,
+                                      )
+                                      if (normalized !== line.ratePerBox) {
+                                        onChangeLineItems(
+                                          lineItems.map((l) =>
+                                            l.id === line.id
+                                              ? { ...l, ratePerBox: normalized }
+                                              : l,
+                                          ),
+                                        )
+                                      }
+                                    }}
+                                  />
                                 </div>
-                              )
-                            })()}
-                          </td>
-                          <td
-                            className="num mono"
-                            style={{ fontWeight: 700, fontSize: '0.96rem' }}
-                          >
-                            {lineAmount.gt(0)
-                              ? formatINRExactTwoDecimals(lineAmount)
-                              : '—'}
-                          </td>
+                                {(() => {
+                                  const lp = profitEval.lineEvaluations[line.id]
+                                  if (!lp || !lp.hasFactoryCost) return null
+                                  const pctStr =
+                                    lp.netProfitPct !== null
+                                      ? `${lp.netProfitPct.toFixed(1)}%`
+                                      : '—'
+                                  return (
+                                    <div className="row-margin-slot">
+                                      {profitEval.hasOverride && (
+                                        <div className="eff-rate-hint mono">
+                                          Eff: ₹{lp.effectiveRate.toFixed(0)}/box
+                                        </div>
+                                      )}
+                                      {lp.isLoss ? (
+                                        <span className="stock-badge out">
+                                          LOSS: Below factory (₹
+                                          {lp.factoryRate.toFixed(0)}) · {pctStr}
+                                        </span>
+                                      ) : lp.isBelowThreshold ? (
+                                        <span className="stock-badge warn">
+                                          Low Margin: {pctStr} (&lt;{' '}
+                                          {profitEval.thresholdPct}%)
+                                        </span>
+                                      ) : (
+                                        <span className="stock-badge ok">
+                                          Net: {pctStr}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )
+                                })()}
+                              </td>
+                              <td
+                                className="num mono"
+                                style={{ fontWeight: 700, fontSize: '0.96rem' }}
+                              >
+                                {lineAmount.gt(0)
+                                  ? formatINRExactTwoDecimals(lineAmount)
+                                  : '—'}
+                              </td>
+                            </>
+                          )}
                           <td>
                             <button
                               type="button"
@@ -1101,7 +1345,8 @@ export default function BillingTab({
                 </div>
               )}
 
-              {(profitEval.isBillLoss || profitEval.isBillBelowThreshold) && (
+              {!isEmployeeMode &&
+                (profitEval.isBillLoss || profitEval.isBillBelowThreshold) && (
                 <div
                   className={
                     profitEval.isBillLoss
@@ -1136,105 +1381,138 @@ export default function BillingTab({
                     <span>Total Boxes</span>
                     <strong className="mono">{totalBoxes}</strong>
                   </div>
-                  <div className="stat-item">
-                    <span>Calculated Subtotal</span>
-                    <strong className="mono">
-                      {formatINRExactTwoDecimals(
-                        profitEval.calculatedSubtotal,
-                      )}
-                    </strong>
-                  </div>
-                  {profitEval.costedItemCount > 0 && (
-                    <div className="stat-item">
-                      <span>
-                        Net Profit (Target ≥ {profitEval.thresholdPct}%)
-                      </span>
-                      <strong
-                        className="mono"
-                        style={{
-                          color: profitEval.isBillLoss
-                            ? 'var(--danger)'
-                            : profitEval.isBillBelowThreshold
-                              ? 'var(--accent-hover)'
-                              : 'var(--emerald)',
-                        }}
-                      >
-                        {formatINRExactTwoDecimals(profitEval.totalNetProfit)} (
-                        {profitEval.billNetProfitPct?.toFixed(1)}%)
-                      </strong>
-                    </div>
-                  )}
-                  {isCreditMode && (
+                  {!isEmployeeMode && (
                     <>
                       <div className="stat-item">
-                        <span>Paying Now</span>
-                        <strong
-                          className="mono"
-                          style={{ color: 'var(--emerald)' }}
-                        >
-                          {formatINRExactTwoDecimals(creditPaidNowDec)}
+                        <span>Calculated Subtotal</span>
+                        <strong className="mono">
+                          {formatINRExactTwoDecimals(
+                            profitEval.calculatedSubtotal,
+                          )}
                         </strong>
                       </div>
-                      <div className="stat-item">
-                        <span>Pending Balance</span>
-                        <strong
-                          className="mono"
-                          style={{ color: 'var(--danger)' }}
-                        >
-                          {formatINRExactTwoDecimals(creditPendingDec)}
-                        </strong>
-                      </div>
+                      {profitEval.costedItemCount > 0 && (
+                        <div className="stat-item">
+                          <span>
+                            Net Profit (Target ≥ {profitEval.thresholdPct}%)
+                          </span>
+                          <strong
+                            className="mono"
+                            style={{
+                              color: profitEval.isBillLoss
+                                ? 'var(--danger)'
+                                : profitEval.isBillBelowThreshold
+                                  ? 'var(--accent-hover)'
+                                  : 'var(--emerald)',
+                            }}
+                          >
+                            {formatINRExactTwoDecimals(profitEval.totalNetProfit)} (
+                            {profitEval.billNetProfitPct?.toFixed(1)}%)
+                          </strong>
+                        </div>
+                      )}
+                      {isCreditMode && (
+                        <>
+                          <div className="stat-item">
+                            <span>Paying Now</span>
+                            <strong
+                              className="mono"
+                              style={{ color: 'var(--emerald)' }}
+                            >
+                              {formatINRExactTwoDecimals(creditPaidNowDec)}
+                            </strong>
+                          </div>
+                          <div className="stat-item">
+                            <span>Pending Balance</span>
+                            <strong
+                              className="mono"
+                              style={{ color: 'var(--danger)' }}
+                            >
+                              {formatINRExactTwoDecimals(creditPendingDec)}
+                            </strong>
+                          </div>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
 
-                <div className="bargain-total-box">
-                  <div>
-                    <label
-                      className="field-label"
-                      htmlFor="bill-final-override"
-                    >
-                      Final Agreed Total / Bargain (₹)
-                    </label>
-                    <div className="price-input-wrap" style={{ maxWidth: 180 }}>
-                      <span className="price-prefix">₹</span>
-                      <input
-                        id="bill-final-override"
-                        type="text"
-                        inputMode="decimal"
-                        placeholder={profitEval.calculatedSubtotal.toFixed(0)}
-                        value={overrideFinalTotal}
-                        onChange={(e) => {
-                          const clean = sanitizeDecimal(e.target.value)
-                          if (clean !== null) setOverrideFinalTotal(clean)
-                        }}
-                      />
-                    </div>
-                    {profitEval.hasOverride && (
-                      <div className="bargain-diff-line">
-                        <span className="mono">
-                          {profitEval.bargainDiscount.gte(0)
-                            ? `Bargain Discount: -${formatINRExactTwoDecimals(profitEval.bargainDiscount)}`
-                            : `Extra: +${formatINRExactTwoDecimals(profitEval.bargainDiscount.abs())}`}
-                        </span>
-                        <button
-                          type="button"
-                          className="link-reset-btn"
-                          onClick={() => setOverrideFinalTotal('')}
-                        >
-                          Reset
-                        </button>
+                {!isEmployeeMode && (
+                  <div className="bargain-total-box">
+                    <div>
+                      <label
+                        className="field-label"
+                        htmlFor="bill-final-override"
+                      >
+                        Final Agreed Total / Bargain (₹)
+                      </label>
+                      <div className="price-input-wrap" style={{ maxWidth: 180 }}>
+                        <span className="price-prefix">₹</span>
+                        <input
+                          id="bill-final-override"
+                          type="text"
+                          inputMode="decimal"
+                          placeholder={profitEval.calculatedSubtotal.toFixed(0)}
+                          value={overrideFinalTotal}
+                          onChange={(e) => {
+                            const clean = sanitizeDecimal(e.target.value)
+                            if (clean !== null) setOverrideFinalTotal(clean)
+                          }}
+                          onBlur={() =>
+                            setOverrideFinalTotal((v) =>
+                              normalizeDecimalOnBlur(v),
+                            )
+                          }
+                        />
                       </div>
-                    )}
-                  </div>
+                      {profitEval.hasOverride && (
+                        <div className="bargain-diff-line">
+                          <span className="mono">
+                            {profitEval.bargainDiscount.gte(0)
+                              ? `Bargain Discount: -${formatINRExactTwoDecimals(profitEval.bargainDiscount)}`
+                              : `Extra: +${formatINRExactTwoDecimals(profitEval.bargainDiscount.abs())}`}
+                          </span>
+                          <button
+                            type="button"
+                            className="link-reset-btn"
+                            onClick={() => setOverrideFinalTotal('')}
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      )}
+                      {profitEval.finalTotal.lte(0) && (
+                        <label
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            fontSize: '0.78rem',
+                            fontWeight: 600,
+                            marginTop: 6,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isFreeSampleOrWarranty}
+                            onChange={(e) =>
+                              setIsFreeSampleOrWarranty(e.target.checked)
+                            }
+                          />
+                          <span>Free Sample / Warranty (₹0.00 bill)</span>
+                        </label>
+                      )}
+                    </div>
 
-                  <div className="grand-amount">
-                    <span>Bill Grand Total</span>
-                    <strong className="mono">
-                      {formatINRExactTwoDecimals(profitEval.finalTotal)}
-                    </strong>
+                    <div className="grand-amount">
+                      <span>Bill Grand Total</span>
+                      <strong className="mono">
+                        {formatINRExactTwoDecimals(profitEval.finalTotal)}
+                      </strong>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             </>
           )}
@@ -1242,7 +1520,28 @@ export default function BillingTab({
 
         {/* Bill Action Buttons */}
         {lineItems.length > 0 && (
-          <div className="bill-action-bar">
+          <div className="bill-action-bar" style={{ flexWrap: 'wrap', gap: 10 }}>
+            {!canConfirm && !confirmedBanner && (
+              <div
+                style={{
+                  fontSize: '0.8rem',
+                  color: 'var(--danger)',
+                  fontWeight: 600,
+                }}
+              >
+                {!hasValidDate
+                  ? 'Set a valid Invoice Date (YYYY-MM-DD) to confirm.'
+                  : hasUnlinkedLines
+                    ? 'Link every item to godown stock or check "Non-Stock Item".'
+                    : !hasValidTotal
+                      ? 'Bill total must be > ₹0.00 (or check "Free Sample / Warranty").'
+                      : hasBlockedOverpayment
+                        ? 'Reduce Paying Now or check "Record excess as Customer Advance".'
+                        : hasStockError
+                          ? 'Resolve stock shortages before confirming.'
+                          : ''}
+              </div>
+            )}
             <button
               type="button"
               className="btn btn-primary"
@@ -1279,9 +1578,9 @@ export default function BillingTab({
                     <th>Invoice #</th>
                     <th>Date</th>
                     <th>Customer & Village</th>
-                    <th>Payment</th>
+                    {!isEmployeeMode && <th>Payment</th>}
                     <th className="num">Boxes</th>
-                    <th className="num">Grand Total</th>
+                    {!isEmployeeMode && <th className="num">Grand Total</th>}
                     <th className="num">Actions</th>
                   </tr>
                 </thead>
@@ -1313,37 +1612,41 @@ export default function BillingTab({
                               .join(' · ') || 'Counter Sale'}
                           </div>
                         </td>
-                        <td>
-                          <span className="cat-pill">{bill.paymentMode}</span>
-                          {creditSt.isCreditBill && (
-                            <div
-                              className="mono"
-                              style={{
-                                fontSize: '0.74rem',
-                                marginTop: 3,
-                                fontWeight: 700,
-                                color: creditSt.isSettled
-                                  ? 'var(--emerald)'
-                                  : 'var(--danger)',
-                              }}
-                            >
-                              {creditSt.isSettled
-                                ? 'Settled ✓'
-                                : `Pending: ${formatINRExactTwoDecimals(creditSt.pending)}`}
-                            </div>
-                          )}
-                        </td>
+                        {!isEmployeeMode && (
+                          <td>
+                            <span className="cat-pill">{bill.paymentMode}</span>
+                            {creditSt.isCreditBill && (
+                              <div
+                                className="mono"
+                                style={{
+                                  fontSize: '0.74rem',
+                                  marginTop: 3,
+                                  fontWeight: 700,
+                                  color: creditSt.isSettled
+                                    ? 'var(--emerald)'
+                                    : 'var(--danger)',
+                                }}
+                              >
+                                {creditSt.isSettled
+                                  ? 'Settled ✓'
+                                  : `Pending: ${formatINRExactTwoDecimals(creditSt.pending)}`}
+                              </div>
+                            )}
+                          </td>
+                        )}
                         <td className="num mono" style={{ fontWeight: 700 }}>
                           {bill.totalBoxes}
                         </td>
-                        <td className="num mono" style={{ fontWeight: 700 }}>
-                          {formatINRExactTwoDecimals(
-                            parseNonNegativeDecimal(bill.grandTotal),
-                          )}
-                        </td>
+                        {!isEmployeeMode && (
+                          <td className="num mono" style={{ fontWeight: 700 }}>
+                            {formatINRExactTwoDecimals(
+                              parseNonNegativeDecimal(bill.grandTotal),
+                            )}
+                          </td>
+                        )}
                         <td className="num">
                           <div className="inv-row-actions">
-                            {creditSt.isCreditBill && (
+                            {!isEmployeeMode && creditSt.isCreditBill && (
                               <button
                                 type="button"
                                 className="btn btn-light btn-xs"
@@ -1360,14 +1663,16 @@ export default function BillingTab({
                               <Eye size={13} />
                               View Bill
                             </button>
-                            <button
-                              type="button"
-                              className="btn-icon"
-                              aria-label={`Cancel or delete bill ${bill.invoiceNumber}`}
-                              onClick={() => setCancelBill(bill)}
-                            >
-                              <Trash2 size={14} />
-                            </button>
+                            {!isEmployeeMode && (
+                              <button
+                                type="button"
+                                className="btn-icon"
+                                aria-label={`Cancel or delete bill ${bill.invoiceNumber}`}
+                                onClick={() => setCancelBill(bill)}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1380,15 +1685,24 @@ export default function BillingTab({
         </section>
 
         {/* Customer Credit Ledger */}
-        <CreditLedgerSection
-          bills={savedBills}
-          referenceDate={todayDate}
-          onRecordPayment={onRecordCreditPayment}
-          onMarkReminded={onMarkCreditReminded}
-          externalOpenPersonKey={ledgerPersonToOpen}
-          onClearExternalOpen={() => setLedgerPersonToOpen(null)}
-          displayPart="table-only"
-        />
+        {!isEmployeeMode && (
+          <CreditLedgerSection
+            bills={savedBills}
+            referenceDate={todayDate}
+            onRecordPayment={onRecordCreditPayment}
+            onMarkReminded={onMarkCreditReminded}
+            externalOpenPersonKey={ledgerPersonToOpen}
+            onClearExternalOpen={() => setLedgerPersonToOpen(null)}
+            displayPart="table-only"
+            isEmployeeMode={isEmployeeMode}
+            customerAdvances={customerAdvances}
+            onRecordCustomerAdvance={onRecordCustomerAdvance}
+            onEditCreditPayment={onEditCreditPayment}
+            onReverseCreditPayment={onReverseCreditPayment}
+            customers={customers}
+            onUpdateCustomer={onUpdateCustomer}
+          />
+        )}
       </div>
 
       {/* Paper Bill Reference Pop-up Modal */}
@@ -1442,10 +1756,12 @@ export default function BillingTab({
                 <span>Date</span>
                 <strong className="mono">{popupBill.date}</strong>
               </div>
-              <div>
-                <span>Payment</span>
-                <strong>{popupBill.paymentMode}</strong>
-              </div>
+              {!isEmployeeMode && (
+                <div>
+                  <span>Payment</span>
+                  <strong>{popupBill.paymentMode}</strong>
+                </div>
+              )}
             </div>
 
             <div className="rooms-table-wrap" style={{ marginTop: 12 }}>
@@ -1457,8 +1773,12 @@ export default function BillingTab({
                     <th>Tile Design</th>
                     <th>Size</th>
                     <th className="num">Boxes</th>
-                    <th className="num">Rate (₹)</th>
-                    <th className="num">Amount (₹)</th>
+                    {!isEmployeeMode && (
+                      <>
+                        <th className="num">Rate (₹)</th>
+                        <th className="num">Amount (₹)</th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -1473,22 +1793,26 @@ export default function BillingTab({
                       <td className="num mono">
                         <strong>{it.boxes}</strong>
                       </td>
-                      <td className="num mono">
-                        {Number(it.ratePerBox) > 0
-                          ? formatINRExactTwoDecimals(
-                              parseNonNegativeDecimal(it.ratePerBox),
-                            )
-                          : '—'}
-                      </td>
-                      <td className="num mono">
-                        <strong>
-                          {Number(it.lineTotal) > 0
-                            ? formatINRExactTwoDecimals(
-                                parseNonNegativeDecimal(it.lineTotal),
-                              )
-                            : '—'}
-                        </strong>
-                      </td>
+                      {!isEmployeeMode && (
+                        <>
+                          <td className="num mono">
+                            {Number(it.ratePerBox) > 0
+                              ? formatINRExactTwoDecimals(
+                                  parseNonNegativeDecimal(it.ratePerBox),
+                                )
+                              : '—'}
+                          </td>
+                          <td className="num mono">
+                            <strong>
+                              {Number(it.lineTotal) > 0
+                                ? formatINRExactTwoDecimals(
+                                    parseNonNegativeDecimal(it.lineTotal),
+                                  )
+                                : '—'}
+                            </strong>
+                          </td>
+                        </>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -1500,7 +1824,8 @@ export default function BillingTab({
                 <span>Total Boxes</span>
                 <strong className="mono">{popupBill.totalBoxes} Boxes</strong>
               </div>
-              {popupBill.discountAmount &&
+              {!isEmployeeMode &&
+                popupBill.discountAmount &&
                 Number(popupBill.discountAmount) > 0 && (
                   <div>
                     <span>Subtotal / Bargain Discount</span>
@@ -1518,15 +1843,19 @@ export default function BillingTab({
                     </strong>
                   </div>
                 )}
-              <div className="grand">
-                <span>Grand Total to Write on Paper Bill</span>
-                <strong className="mono">
-                  {formatINRExactTwoDecimals(
-                    parseNonNegativeDecimal(popupBill.grandTotal),
-                  )}
-                </strong>
-              </div>
-              {popupBill.paymentMode === 'Credit / Balance' && (() => {
+              {!isEmployeeMode && (
+                <div className="grand">
+                  <span>Grand Total to Write on Paper Bill</span>
+                  <strong className="mono">
+                    {formatINRExactTwoDecimals(
+                      parseNonNegativeDecimal(popupBill.grandTotal),
+                    )}
+                  </strong>
+                </div>
+              )}
+              {!isEmployeeMode &&
+                popupBill.paymentMode === 'Credit / Balance' &&
+                (() => {
                 const st = getBillCreditStatus(popupBill)
                 return (
                   <>
@@ -1561,7 +1890,182 @@ export default function BillingTab({
               })()}
             </div>
 
+            {!isEmployeeMode && (popupBill.returns?.length ?? 0) > 0 && (
+              <div style={{ marginTop: 12 }}>
+                <div className="sum-sub-heading">
+                  Linked Partial Returns ({popupBill.returns!.length})
+                </div>
+                <div className="ledger-history-list">
+                  {popupBill.returns!.map((ret) => (
+                    <div key={ret.id} className="ledger-history-row">
+                      <span className="mono">
+                        <strong>{ret.date}</strong> · Returned{' '}
+                        {ret.boxesReturned} boxes
+                      </span>
+                      <span className="mono" style={{ color: 'var(--emerald)' }}>
+                        Adj:{' '}
+                        {formatINRExactTwoDecimals(
+                          parseNonNegativeDecimal(ret.amountAdjusted),
+                        )}{' '}
+                        · Refund Due:{' '}
+                        {formatINRExactTwoDecimals(
+                          parseNonNegativeDecimal(ret.refundDue),
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!isEmployeeMode && showPartialReturnForm && (() => {
+              const preview = computeBillReturnPreview(
+                popupBill,
+                partialReturnQtyByIdx,
+              )
+              return (
+                <div
+                  className="ledger-pay-box"
+                  style={{ marginTop: 14, borderColor: 'var(--accent)' }}
+                >
+                  <div className="ledger-pay-head">
+                    <strong>
+                      Partial Return on {popupBill.invoiceNumber}
+                    </strong>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <input
+                        type="date"
+                        aria-label="Partial return date"
+                        value={partialReturnDate}
+                        onChange={(e) => setPartialReturnDate(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-light btn-xs"
+                        onClick={() => setShowPartialReturnForm(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                  <div className="rooms-table-wrap" style={{ marginTop: 8 }}>
+                    <table className="bill-popup-table">
+                      <thead>
+                        <tr>
+                          <th>Tile Design</th>
+                          <th className="num">Billed Boxes</th>
+                          <th className="num" style={{ width: 110 }}>
+                            Return Boxes
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {popupBill.items.map((it, idx) => (
+                          <tr key={`${it.label}-${idx}`}>
+                            <td>
+                              <strong>{it.tileDesignName}</strong>{' '}
+                              <span className="mono" style={{ fontSize: '0.76rem' }}>
+                                ({it.tileSize})
+                              </span>
+                            </td>
+                            <td className="num mono">{it.boxes}</td>
+                            <td className="num">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                className="mono"
+                                style={{ width: 76, textAlign: 'right' }}
+                                aria-label={`Return boxes for ${it.tileDesignName}`}
+                                value={
+                                  partialReturnQtyByIdx[idx]
+                                    ? String(partialReturnQtyByIdx[idx])
+                                    : ''
+                                }
+                                placeholder="0"
+                                onChange={(e) => {
+                                  const clean = sanitizeWholeInt(e.target.value)
+                                  if (clean === null) return
+                                  const num =
+                                    clean === ''
+                                      ? 0
+                                      : Math.min(it.boxes, Number(clean))
+                                  setPartialReturnQtyByIdx((prev) => ({
+                                    ...prev,
+                                    [idx]: num,
+                                  }))
+                                }}
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="ledger-pay-footer">
+                    <div className="mono" style={{ fontSize: '0.82rem' }}>
+                      Returning <strong>{preview.totalBoxesReturned}</strong>{' '}
+                      boxes · New Bill Total:{' '}
+                      <strong>
+                        {formatINRExactTwoDecimals(preview.newGrandTotal)}
+                      </strong>{' '}
+                      · Refund Due:{' '}
+                      <strong style={{ color: 'var(--emerald)' }}>
+                        {formatINRExactTwoDecimals(preview.refundDueToCustomer)}
+                      </strong>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-xs"
+                      disabled={preview.totalBoxesReturned <= 0}
+                      onClick={() => {
+                        const result = applyBillBoxReturn(
+                          inventory,
+                          popupBill,
+                          partialReturnQtyByIdx,
+                          partialReturnDate || todayDate,
+                        )
+                        onApplyBillPartialReturn?.(
+                          popupBill.id,
+                          result.updatedBill,
+                          result.updatedInventory,
+                        )
+                        setPopupBill(result.updatedBill)
+                        setShowPartialReturnForm(false)
+                        setPartialReturnQtyByIdx({})
+                        setActionNote(
+                          `Recorded partial return of ${result.preview.totalBoxesReturned} boxes on ${popupBill.invoiceNumber}.`,
+                        )
+                      }}
+                    >
+                      <RotateCcw size={13} />
+                      Confirm Partial Return
+                    </button>
+                  </div>
+                </div>
+              )
+            })()}
+
             <div className="bill-modal-actions">
+              <button
+                type="button"
+                className="btn btn-light"
+                onClick={() => window.print()}
+              >
+                <Printer size={15} />
+                Print / PDF
+              </button>
+              {!isEmployeeMode &&
+                popupBill.totalBoxes > 0 &&
+                !showPartialReturnForm && (
+                  <button
+                    type="button"
+                    className="btn btn-light"
+                    onClick={() => setShowPartialReturnForm(true)}
+                  >
+                    <RotateCcw size={15} />
+                    Partial Return
+                  </button>
+                )}
               {confirmedBanner?.id === popupBill.id && (
                 <button
                   type="button"
@@ -1572,6 +2076,9 @@ export default function BillingTab({
                     setOverrideFinalTotal('')
                     setCreditPayingNow('')
                     setCreditPayingMode('Cash')
+                    setIsFreeSampleOrWarranty(false)
+                    setNonStockLineIds({})
+                    setRecordExcessAsAdvance(false)
                     onResetBillDraft()
                   }}
                 >
@@ -1671,6 +2178,168 @@ export default function BillingTab({
           </div>
         </div>
       )}
+      {/* Printable Invoice / PDF Export Layout */}
+      {(() => {
+        const printBill: SavedBill | null =
+          popupBill ??
+          confirmedBanner ??
+          (lineItems.length > 0 ? buildBillSnapshot() : null)
+        if (!printBill) return null
+        const printCreditSt = getBillCreditStatus(printBill)
+        return (
+          <div className="print-sheet">
+            <div className="print-header">
+              <div>
+                <h1>Sri Rangam Traders</h1>
+                <p>
+                  {isEmployeeMode
+                    ? 'Godown Dispatch & Loading Slip'
+                    : 'Tiles & Sanitaryware · Tax / Counter Invoice'}
+                </p>
+              </div>
+              <div className="print-meta-right">
+                <div>
+                  <strong>Invoice #:</strong> {printBill.invoiceNumber}
+                </div>
+                <div>
+                  <strong>Date:</strong> {printBill.date}
+                </div>
+                {!isEmployeeMode && (
+                  <div>
+                    <strong>Payment:</strong> {printBill.paymentMode}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="print-customer">
+              <div>
+                <strong>Customer:</strong> {printBill.customerName}
+                {printBill.customerPhone ? ` · ${printBill.customerPhone}` : ''}
+              </div>
+              <div>
+                <strong>Site / Village:</strong>{' '}
+                {printBill.villageSite || 'Counter'}
+              </div>
+            </div>
+
+            <div className="print-section-title">
+              {isEmployeeMode ? 'Dispatch Items' : 'Invoice Items'}
+            </div>
+            <table className="print-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 28 }}>#</th>
+                  <th>Room / Item</th>
+                  <th>Tile Design</th>
+                  <th>Size</th>
+                  <th className="num">Boxes</th>
+                  {!isEmployeeMode && (
+                    <>
+                      <th className="num">Rate (₹)</th>
+                      <th className="num">Amount (₹)</th>
+                    </>
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {printBill.items.map((it, idx) => (
+                  <tr key={`print-${it.label}-${idx}`}>
+                    <td>{idx + 1}</td>
+                    <td>{it.label}</td>
+                    <td>{it.tileDesignName}</td>
+                    <td>{it.tileSize}</td>
+                    <td className="num">{it.boxes}</td>
+                    {!isEmployeeMode && (
+                      <>
+                        <td className="num">
+                          {Number(it.ratePerBox) > 0
+                            ? formatINRExactTwoDecimals(
+                                parseNonNegativeDecimal(it.ratePerBox),
+                              )
+                            : '—'}
+                        </td>
+                        <td className="num">
+                          {Number(it.lineTotal) > 0
+                            ? formatINRExactTwoDecimals(
+                                parseNonNegativeDecimal(it.lineTotal),
+                              )
+                            : '—'}
+                        </td>
+                      </>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="print-total-box">
+              <div className="print-total-row">
+                <span>Total Boxes</span>
+                <strong>{printBill.totalBoxes} Boxes</strong>
+              </div>
+              {!isEmployeeMode && (
+                <>
+                  {printBill.discountAmount &&
+                    Number(printBill.discountAmount) > 0 && (
+                      <>
+                        <div className="print-total-row">
+                          <span>Subtotal</span>
+                          <span>
+                            {formatINRExactTwoDecimals(
+                              parseNonNegativeDecimal(
+                                printBill.subtotalBeforeDiscount ??
+                                  printBill.grandTotal,
+                              ),
+                            )}
+                          </span>
+                        </div>
+                        <div className="print-total-row">
+                          <span>Discount</span>
+                          <span>
+                            −
+                            {formatINRExactTwoDecimals(
+                              parseNonNegativeDecimal(printBill.discountAmount),
+                            )}
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  <div className="print-total-row grand">
+                    <span>Grand Total</span>
+                    <span>
+                      {formatINRExactTwoDecimals(
+                        parseNonNegativeDecimal(printBill.grandTotal),
+                      )}
+                    </span>
+                  </div>
+                  {printCreditSt.isCreditBill && (
+                    <>
+                      <div className="print-total-row" style={{ marginTop: 6 }}>
+                        <span>Paid</span>
+                        <span>
+                          {formatINRExactTwoDecimals(printCreditSt.totalPaid)}
+                        </span>
+                      </div>
+                      <div className="print-total-row">
+                        <span>Pending Credit</span>
+                        <strong>
+                          {formatINRExactTwoDecimals(printCreditSt.pending)}
+                        </strong>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="print-footer">
+              <span>Thank you for your business — Sri Rangam Traders</span>
+              <span>Authorised Signatory</span>
+            </div>
+          </div>
+        )
+      })()}
     </>
   )
 }

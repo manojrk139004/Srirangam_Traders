@@ -106,6 +106,9 @@ export interface TileReturnRecord {
   handlingRetainedPerBox: string
   reason: string
   refundMode: 'Cash' | 'UPI'
+  linkedBillId?: string
+  linkedBillItemId?: string
+  overrideReason?: string
   createdAt: string
 }
 
@@ -114,6 +117,12 @@ export interface EmployeeHikeEntry {
   date: string
   previousSalary: string
   newSalary: string
+  note?: string
+}
+
+export interface EmployeeSalaryHistoryEntry {
+  monthlySalary: string
+  effectiveFrom: string
   note?: string
 }
 
@@ -127,7 +136,9 @@ export interface EmployeeProfile {
   daysWorkedByMonth?: Record<string, number>
   hikeCount: number
   hikeHistory: EmployeeHikeEntry[]
+  salaryHistory?: EmployeeSalaryHistoryEntry[]
   isActive: boolean
+  deactivatedAt?: string
   createdAt: string
 }
 
@@ -155,13 +166,34 @@ export interface ExpenseEntry {
   amount: string
   frequency: ExpenseFrequency
   date: string
+  effectiveFrom?: string
+  effectiveTo?: string
+  deletedAt?: string
   note?: string
   createdAt: string
+}
+
+export interface CustomerRecord {
+  id: string
+  name: string
+  phone: string
+  villageSite?: string
+  advanceBalance: string
+  updatedAt: string
+}
+
+export interface QuarantinedRecord {
+  id: string
+  collection: string
+  reason: string
+  raw: unknown
+  quarantinedAt: string
 }
 
 export interface FullShopBackup {
   version: 1
   exportedAt: string
+  checksum?: string
   inventory: InventoryItem[]
   bills: SavedBill[]
   nextInvoiceSerial: number
@@ -169,6 +201,10 @@ export interface FullShopBackup {
   tileReturns?: TileReturnRecord[]
   employees?: EmployeeProfile[]
   expenses?: ExpenseEntry[]
+  customers?: CustomerRecord[]
+  customTileSpecs?: unknown[]
+  rooms?: unknown[]
+  billDraft?: unknown
 }
 
 export interface BillLineItem {
@@ -191,10 +227,13 @@ export interface SavedBill {
   villageSite: string
   paymentMode: PaymentMode
   items: Array<{
+    id?: string
     label: string
     tileSize: string
     tileDesignName: string
     boxes: number
+    soldBoxes?: number
+    returnedBoxes?: number
     ratePerBox: string
     lineTotal: string
     inventoryItemId: string | null
@@ -221,17 +260,42 @@ export const PROFIT_TIERS_STORAGE_KEY = 'sri_rangam_traders_profit_tiers_v1'
 export const TILE_RETURNS_STORAGE_KEY = 'sri_rangam_traders_returns_v1'
 export const EMPLOYEES_STORAGE_KEY = 'sri_rangam_traders_employees_v1'
 export const EXPENSES_STORAGE_KEY = 'sri_rangam_traders_expenses_v1'
+export const CUSTOMERS_STORAGE_KEY = 'sri_rangam_traders_customers_v1'
+export const QUARANTINE_STORAGE_KEY = 'sri_rangam_traders_quarantine_v1'
+
+export function generateId(prefix = ''): string {
+  const uuid =
+    typeof globalThis !== 'undefined' &&
+    globalThis.crypto &&
+    typeof globalThis.crypto.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`
+  return prefix ? `${prefix}-${uuid}` : uuid
+}
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-function isIsoDateString(value: unknown): value is string {
+export function isValidIsoDate(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+  if (!match) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false
+  const dt = new Date(Date.UTC(year, month - 1, day))
   return (
-    typeof value === 'string' &&
-    /^\d{4}-\d{2}-\d{2}(?:$|[T\s])/.test(value) &&
-    Number.isFinite(Date.parse(value))
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
   )
+}
+
+function isIsoDateString(value: unknown): value is string {
+  return isValidIsoDate(value)
 }
 
 function toFiniteNumber(value: unknown): number | null {
@@ -268,7 +332,7 @@ function normalizeCreditPayment(
   if (!raw || typeof raw !== 'object') return null
   const cp = raw as Record<string, unknown>
   const amount = toNumericString(cp.amount)
-  if (typeof cp.date !== 'string' || !cp.date.trim() || amount === null) {
+  if (!isValidIsoDate(cp.date) || amount === null) {
     return null
   }
   if (cp.mode !== 'Cash' && cp.mode !== 'UPI') return null
@@ -336,6 +400,13 @@ function normalizeTileReturn(raw: unknown): TileReturnRecord | null {
       toNumericString(r.handlingRetainedPerBox) ?? '0.00',
     reason: typeof r.reason === 'string' ? r.reason : '',
     refundMode: r.refundMode === 'UPI' ? 'UPI' : 'Cash',
+    linkedBillId: isNonEmptyString(r.linkedBillId) ? r.linkedBillId : undefined,
+    linkedBillItemId: isNonEmptyString(r.linkedBillItemId)
+      ? r.linkedBillItemId
+      : undefined,
+    overrideReason: isNonEmptyString(r.overrideReason)
+      ? r.overrideReason
+      : undefined,
     createdAt:
       typeof r.createdAt === 'string' && r.createdAt.trim()
         ? r.createdAt
@@ -392,6 +463,24 @@ function normalizeEmployee(raw: unknown): EmployeeProfile | null {
   const defaultWorkingDays = toFiniteNumber(e.defaultWorkingDays)
   const hikeCount = toFiniteNumber(e.hikeCount)
 
+  const salaryHistory = Array.isArray(e.salaryHistory)
+    ? e.salaryHistory
+        .filter(
+          (s): s is Record<string, unknown> =>
+            Boolean(s && typeof s === 'object'),
+        )
+        .map((s): EmployeeSalaryHistoryEntry | null => {
+          const sal = toNumericString(s.monthlySalary)
+          if (sal === null || !isValidIsoDate(s.effectiveFrom)) return null
+          return {
+            monthlySalary: sal,
+            effectiveFrom: s.effectiveFrom.trim(),
+            note: typeof s.note === 'string' ? s.note : undefined,
+          }
+        })
+        .filter((s): s is EmployeeSalaryHistoryEntry => s !== null)
+    : undefined
+
   return {
     id: e.id,
     name: e.name,
@@ -408,7 +497,9 @@ function normalizeEmployee(raw: unknown): EmployeeProfile | null {
         ? hikeHistory.length
         : Math.max(0, Math.floor(hikeCount)),
     hikeHistory,
+    salaryHistory,
     isActive: typeof e.isActive === 'boolean' ? e.isActive : true,
+    deactivatedAt: isValidIsoDate(e.deactivatedAt) ? e.deactivatedAt : undefined,
     createdAt:
       typeof e.createdAt === 'string' && e.createdAt.trim()
         ? e.createdAt
@@ -434,11 +525,38 @@ function normalizeExpense(raw: unknown): ExpenseEntry | null {
     amount,
     frequency: ex.frequency,
     date: ex.date,
+    effectiveFrom: isValidIsoDate(ex.effectiveFrom)
+      ? ex.effectiveFrom
+      : undefined,
+    effectiveTo: isValidIsoDate(ex.effectiveTo) ? ex.effectiveTo : undefined,
+    deletedAt:
+      typeof ex.deletedAt === 'string' && ex.deletedAt.trim()
+        ? ex.deletedAt
+        : undefined,
     note: typeof ex.note === 'string' ? ex.note : undefined,
     createdAt:
       typeof ex.createdAt === 'string' && ex.createdAt.trim()
         ? ex.createdAt
         : `${ex.date}T10:00:00.000Z`,
+  }
+}
+
+function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
+  if (!raw || typeof raw !== 'object') return null
+  const c = raw as Record<string, unknown>
+  if (!isNonEmptyString(c.id) || !isNonEmptyString(c.name)) return null
+  const adv = toNumericString(c.advanceBalance ?? '0')
+  if (adv === null) return null
+  return {
+    id: c.id,
+    name: c.name.trim(),
+    phone: typeof c.phone === 'string' ? c.phone : '',
+    villageSite: typeof c.villageSite === 'string' ? c.villageSite : undefined,
+    advanceBalance: adv,
+    updatedAt:
+      typeof c.updatedAt === 'string' && c.updatedAt.trim()
+        ? c.updatedAt
+        : new Date().toISOString(),
   }
 }
 
@@ -458,11 +576,20 @@ function normalizeSavedBill(raw: unknown): SavedBill | null {
         Boolean(it && typeof it === 'object'),
     )
     .map((it) => ({
+      id: isNonEmptyString(it.id) ? it.id : undefined,
       label: typeof it.label === 'string' ? it.label : 'Item',
       tileSize: typeof it.tileSize === 'string' ? it.tileSize : '-',
       tileDesignName:
         typeof it.tileDesignName === 'string' ? it.tileDesignName : 'Tile',
       boxes: Math.max(0, Math.floor(Number(it.boxes) || 0)),
+      soldBoxes:
+        toFiniteNumber(it.soldBoxes) !== null
+          ? Math.max(0, Math.floor(Number(it.soldBoxes)))
+          : undefined,
+      returnedBoxes:
+        toFiniteNumber(it.returnedBoxes) !== null
+          ? Math.max(0, Math.floor(Number(it.returnedBoxes)))
+          : undefined,
       ratePerBox:
         typeof it.ratePerBox === 'string' || typeof it.ratePerBox === 'number'
           ? String(it.ratePerBox)
@@ -519,7 +646,12 @@ function normalizeSavedBill(raw: unknown): SavedBill | null {
         ? b.grandTotal
         : (toNumericString(b.grandTotal) ?? '0.00'),
     amountPaidInitial:
-      typeof b.amountPaidInitial === 'string' ? b.amountPaidInitial : undefined,
+      typeof b.amountPaidInitial === 'string'
+        ? b.amountPaidInitial
+        : typeof b.amountPaidInitial === 'number' &&
+            Number.isFinite(b.amountPaidInitial)
+          ? b.amountPaidInitial.toFixed(2)
+          : undefined,
     initialPaidMode:
       b.initialPaidMode === 'UPI'
         ? 'UPI'
@@ -813,13 +945,17 @@ export function createInitialSampleInventory(): InventoryItem[] {
   ]
 }
 
+export const SAMPLE_INVENTORY_ITEMS: InventoryItem[] = createInitialSampleInventory()
+
+export function createSampleInventorySeed(): InventoryItem[] {
+  return createInitialSampleInventory()
+}
+
 export function loadInventory(): InventoryItem[] {
   try {
     const raw = window.localStorage.getItem(INVENTORY_STORAGE_KEY)
     if (!raw) {
-      const seed = createInitialSampleInventory()
-      saveInventory(seed)
-      return seed
+      return []
     }
     let parsed: unknown
     try {
@@ -833,14 +969,7 @@ export function loadInventory(): InventoryItem[] {
       // Corrupted/malformed storage: keep the raw string untouched and fail safe.
       return []
     }
-    const sampleById = new Map(
-      createInitialSampleInventory().map((s) => [s.id, s]),
-    )
-    return validated.map((item: InventoryItem) => {
-      if (item.factoryRate !== undefined) return item
-      const sampleMatch = sampleById.get(item.id)
-      return sampleMatch ? { ...item, factoryRate: sampleMatch.factoryRate } : item
-    })
+    return validated
   } catch {
     return []
   }
@@ -854,18 +983,68 @@ export function saveInventory(items: InventoryItem[]): void {
   }
 }
 
-export function loadSavedBills(): SavedBill[] {
+export function loadSavedBillsWithQuarantine(): {
+  bills: SavedBill[]
+  quarantine: QuarantinedRecord[]
+} {
   try {
     const raw = window.localStorage.getItem(BILLS_STORAGE_KEY)
-    if (!raw) return []
+    if (!raw) return { bills: [], quarantine: [] }
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed)
-      ? parsed
-          .map((b) => normalizeSavedBill(b))
-          .filter((b): b is SavedBill => b !== null)
-      : []
+    if (!Array.isArray(parsed)) {
+      return {
+        bills: [],
+        quarantine: [
+          {
+            id: generateId('quar'),
+            collection: 'bills',
+            reason: 'Bills storage payload is not an array',
+            raw: parsed,
+            quarantinedAt: new Date().toISOString(),
+          },
+        ],
+      }
+    }
+    const bills: SavedBill[] = []
+    const quarantine: QuarantinedRecord[] = []
+    for (const entry of parsed) {
+      const normalized = normalizeSavedBill(entry)
+      if (normalized) {
+        bills.push(normalized)
+      } else {
+        quarantine.push({
+          id: generateId('quar'),
+          collection: 'bills',
+          reason: 'Malformed bill or invalid YYYY-MM-DD date',
+          raw: entry,
+          quarantinedAt: new Date().toISOString(),
+        })
+      }
+    }
+    return { bills, quarantine }
   } catch {
-    return []
+    return { bills: [], quarantine: [] }
+  }
+}
+
+export function loadSavedBills(): SavedBill[] {
+  return loadSavedBillsWithQuarantine().bills
+}
+
+export function buildBillSnapshot(
+  input: Omit<SavedBill, 'id' | 'createdAt'> & {
+    id?: string
+    createdAt?: string
+  },
+): SavedBill {
+  if (!isValidIsoDate(input.date)) {
+    throw new Error(`Invalid bill date "${input.date}". Expected YYYY-MM-DD.`)
+  }
+  const now = new Date().toISOString()
+  return {
+    ...input,
+    id: input.id && input.id.trim() ? input.id.trim() : generateId('bill'),
+    createdAt: input.createdAt && input.createdAt.trim() ? input.createdAt : now,
   }
 }
 
@@ -1059,14 +1238,55 @@ export function validateBillStock(
   return results
 }
 
-let billLineUidSeq = 1
 function nextBillLineId(prefix: string): string {
-  return `${prefix}-${Date.now()}-${billLineUidSeq++}`
+  return generateId(prefix)
+}
+
+export interface BathroomBillLayerOverrides {
+  wallTileSize?: string
+  floorTileSize?: string
+  layerRates?: Partial<Record<'dark' | 'design' | 'light' | 'top' | 'floor', string>>
+  layerDesigns?: Partial<Record<'dark' | 'design' | 'light' | 'top' | 'floor', string>>
+}
+
+/**
+ * Auto-matches an inventory item for an estimator row by tile size and optional design/category hint.
+ */
+export function matchInventoryItemForEstimator(
+  inventory: InventoryItem[] | undefined,
+  tileSize: string,
+  designHint?: string,
+  categoryHint?: TileCategory,
+): InventoryItem | null {
+  if (!inventory || inventory.length === 0) return null
+  const sizeNorm = normalizeTileSize(tileSize)
+  const sizeMatches = inventory.filter(
+    (item) => normalizeTileSize(item.size) === sizeNorm,
+  )
+  if (sizeMatches.length === 0) return null
+
+  const hint = designHint?.trim().toLowerCase() ?? ''
+  if (hint) {
+    const exact = sizeMatches.find((i) => i.name.toLowerCase() === hint)
+    if (exact) return exact
+    const prefix = sizeMatches.find((i) => i.name.toLowerCase().startsWith(hint))
+    if (prefix) return prefix
+    const substr = sizeMatches.find((i) => i.name.toLowerCase().includes(hint))
+    if (substr) return substr
+  }
+
+  if (categoryHint) {
+    const catMatch = sizeMatches.find((i) => i.category === categoryHint)
+    if (catMatch) return catMatch
+  }
+
+  return sizeMatches.length === 1 ? sizeMatches[0] : null
 }
 
 export function buildBillItemsFromRoomSummary(
   summary: EstimateSummary,
   excludeRoomIds?: string | Set<string>,
+  inventory?: InventoryItem[],
 ): BillLineItem[] {
   const items: BillLineItem[] = []
   const excluded =
@@ -1077,21 +1297,27 @@ export function buildBillItemsFromRoomSummary(
   for (const row of summary.sizeRows) {
     if (excluded?.has(row.id)) continue
     if (row.finalBoxes <= 0) continue
-    const initialRate = row.pricePerBox.gt(0)
-      ? row.pricePerBox.toString()
-      : ''
 
     const label = row.includeSkirting
       ? `${row.roomName} (incl. 4" Skirting)`
       : row.roomName
+
+    const matched = matchInventoryItemForEstimator(
+      inventory,
+      row.tile.name,
+      row.roomName,
+    )
+    const initialRate = row.pricePerBox.gt(0)
+      ? row.pricePerBox.toString()
+      : matched?.defaultRate ?? ''
 
     items.push({
       id: nextBillLineId('bill-line'),
       label,
       tileSize: row.tile.name,
       boxes: row.finalBoxes,
-      inventoryItemId: null,
-      tileDesignQuery: '',
+      inventoryItemId: matched?.id ?? null,
+      tileDesignQuery: matched?.name ?? '',
       ratePerBox: initialRate,
     })
   }
@@ -1099,38 +1325,73 @@ export function buildBillItemsFromRoomSummary(
   return items
 }
 
+const BATH_LAYER_TO_CATEGORY: Record<'dark' | 'design' | 'light' | 'top', TileCategory> = {
+  dark: 'Wall - Dark',
+  design: 'Wall - HL/Design',
+  light: 'Wall - Light',
+  top: 'Wall - Top',
+}
+
 export function buildBillItemsFromBathroom(
   state: BathroomState,
   calc: BathroomCalculation,
   roomLabelPrefix = 'Bathroom',
+  inventory?: InventoryItem[],
+  overrides?: BathroomBillLayerOverrides,
 ): BillLineItem[] {
   const items: BillLineItem[] = []
-  const initialRate = calc.boxRate.gt(0) ? calc.boxRate.toString() : ''
+  const fallbackRate = calc.boxRate.gt(0) ? calc.boxRate.toString() : ''
   const prefix = roomLabelPrefix.trim() || 'Bathroom'
+  const wallSize = overrides?.wallTileSize?.trim() || '1 × 1.5 ft'
+  const floorSize = overrides?.floorTileSize?.trim() || '1 × 1 ft'
 
   for (const key of LAYER_ORDER) {
     const cat = calc.categoryStats[key]
     if (cat.rows.length === 0 || cat.boxesNeeded <= 0) continue
+    const designHint = overrides?.layerDesigns?.[key]
+    const matched = matchInventoryItemForEstimator(
+      inventory,
+      wallSize,
+      designHint,
+      BATH_LAYER_TO_CATEGORY[key],
+    )
+    const layerRate =
+      overrides?.layerRates?.[key]?.trim() ||
+      fallbackRate ||
+      matched?.defaultRate ||
+      ''
     items.push({
       id: nextBillLineId('bill-bath'),
       label: `${prefix} — ${TILE_LAYERS[key].label}`,
-      tileSize: '1 × 1.5 ft',
+      tileSize: wallSize,
       boxes: cat.boxesNeeded,
-      inventoryItemId: null,
-      tileDesignQuery: '',
-      ratePerBox: initialRate,
+      inventoryItemId: matched?.id ?? null,
+      tileDesignQuery: matched?.name ?? designHint ?? '',
+      ratePerBox: layerRate,
     })
   }
 
   if (calc.floorResult && calc.floorResult.boxesNeeded > 0) {
+    const floorDesignHint = overrides?.layerDesigns?.floor
+    const matchedFloor = matchInventoryItemForEstimator(
+      inventory,
+      floorSize,
+      floorDesignHint,
+      'Floor',
+    )
+    const floorRate =
+      overrides?.layerRates?.floor?.trim() ||
+      fallbackRate ||
+      matchedFloor?.defaultRate ||
+      ''
     items.push({
       id: nextBillLineId('bill-bath'),
       label: `${prefix} — Anti-Skid Floor (${state.floorLength || 0}×${state.floorBreadth || 0} ft)`,
-      tileSize: '1 × 1 ft',
+      tileSize: floorSize,
       boxes: calc.floorResult.boxesNeeded,
-      inventoryItemId: null,
-      tileDesignQuery: '',
-      ratePerBox: initialRate,
+      inventoryItemId: matchedFloor?.id ?? null,
+      tileDesignQuery: matchedFloor?.name ?? floorDesignHint ?? '',
+      ratePerBox: floorRate,
     })
   }
 
@@ -1143,15 +1404,20 @@ export function buildCombinedRoomAndBathroomBillItems(
   bathState: BathroomState,
   bathCalc: BathroomCalculation,
   bathroomLabelPrefix?: string,
+  inventory?: InventoryItem[],
+  overrides?: BathroomBillLayerOverrides,
 ): BillLineItem[] {
   const otherRoomItems = buildBillItemsFromRoomSummary(
     summary,
     replacedBathroomRoomId,
+    inventory,
   )
   const bathItems = buildBillItemsFromBathroom(
     bathState,
     bathCalc,
     bathroomLabelPrefix,
+    inventory,
+    overrides,
   )
   return [...otherRoomItems, ...bathItems]
 }
@@ -1163,13 +1429,15 @@ export function buildMultiBathroomAndRoomsBillItems(
     label: string
     state: BathroomState
     calc: BathroomCalculation
+    overrides?: BathroomBillLayerOverrides
   }>,
+  inventory?: InventoryItem[],
 ): BillLineItem[] {
   const otherRoomItems = summary
-    ? buildBillItemsFromRoomSummary(summary, replacedBathroomRoomIds)
+    ? buildBillItemsFromRoomSummary(summary, replacedBathroomRoomIds, inventory)
     : []
   const allBathItems = bathrooms.flatMap((b) =>
-    buildBillItemsFromBathroom(b.state, b.calc, b.label),
+    buildBillItemsFromBathroom(b.state, b.calc, b.label, inventory, b.overrides),
   )
   return [...otherRoomItems, ...allBathItems]
 }
@@ -1243,7 +1511,7 @@ export function validateImportedInventory(data: unknown): InventoryItem[] | null
       id:
         typeof rec.id === 'string' && rec.id.trim()
           ? rec.id
-          : `inv-${Date.now()}-${valid.length}`,
+          : generateId('inv'),
       name: rec.name.trim(),
       size: rec.size.trim(),
       category,
@@ -1600,7 +1868,7 @@ export function applyCustomerCreditPayment(
     const applied = Decimal.min(remaining, status.pending)
     if (applied.gt(0)) {
       additions.set(bill.id, {
-        id: `cpay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: generateId('cpay'),
         date: paymentDate,
         amount: applied.toFixed(2),
         mode,
@@ -1640,6 +1908,34 @@ export function markCustomerCreditReminded(
   })
 }
 
+function computeBackupChecksum(payload: Omit<FullShopBackup, 'checksum'>): string {
+  const json = JSON.stringify(payload)
+  let hash = 0x811c9dc5
+  for (let i = 0; i < json.length; i++) {
+    hash ^= json.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+function hasDuplicateIds(records: Array<{ id: string }>): boolean {
+  const seen = new Set<string>()
+  for (const item of records) {
+    if (seen.has(item.id)) return true
+    seen.add(item.id)
+  }
+  return false
+}
+
+function parseStrictNonNegativeRate(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return ''
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const str = String(value).trim()
+  if (str === '') return ''
+  if (!/^\d+(\.\d+)?$/.test(str)) return null
+  return parseNonNegativeDecimal(str).toString()
+}
+
 export function createFullShopBackup(
   inventory: InventoryItem[],
   bills: SavedBill[],
@@ -1648,8 +1944,14 @@ export function createFullShopBackup(
   tileReturns: TileReturnRecord[] = [],
   employees: EmployeeProfile[] = [],
   expenses: ExpenseEntry[] = [],
+  extras?: {
+    customers?: CustomerRecord[]
+    customTileSpecs?: unknown[]
+    rooms?: unknown[]
+    billDraft?: unknown
+  },
 ): FullShopBackup {
-  return {
+  const base: Omit<FullShopBackup, 'checksum'> = {
     version: 1,
     exportedAt: new Date().toISOString(),
     inventory,
@@ -1659,21 +1961,107 @@ export function createFullShopBackup(
     tileReturns,
     employees,
     expenses,
+    ...(extras?.customers ? { customers: extras.customers } : {}),
+    ...(extras?.customTileSpecs
+      ? { customTileSpecs: extras.customTileSpecs }
+      : {}),
+    ...(extras?.rooms ? { rooms: extras.rooms } : {}),
+    ...(extras?.billDraft !== undefined ? { billDraft: extras.billDraft } : {}),
+  }
+  return {
+    ...base,
+    checksum: computeBackupChecksum(base),
   }
 }
 
-export function validateFullShopBackup(data: unknown): FullShopBackup | null {
-  if (!data || typeof data !== 'object') return null
+export function validateFullShopBackupDetailed(data: unknown): {
+  backup: FullShopBackup | null
+  quarantine: QuarantinedRecord[]
+  errors: string[]
+} {
+  const errors: string[] = []
+  const quarantine: QuarantinedRecord[] = []
+  if (!data || typeof data !== 'object') {
+    return { backup: null, quarantine, errors: ['Backup payload is not an object'] }
+  }
   const rec = data as Record<string, unknown>
-  const validatedInv = validateImportedInventory(rec.inventory)
-  if (!validatedInv || !Array.isArray(rec.bills)) return null
+  if (rec.version !== undefined && rec.version !== 1) {
+    return {
+      backup: null,
+      quarantine,
+      errors: [`Unsupported backup version: ${String(rec.version)}`],
+    }
+  }
 
+  const validatedInv = validateImportedInventory(rec.inventory)
+  if (!validatedInv || !Array.isArray(rec.bills)) {
+    return {
+      backup: null,
+      quarantine,
+      errors: ['Missing or invalid inventory/bills arrays'],
+    }
+  }
+
+  // Strict rate validation & duplicate ID check on inventory
+  for (const item of validatedInv) {
+    if (
+      parseStrictNonNegativeRate(item.defaultRate) === null ||
+      parseStrictNonNegativeRate(item.factoryRate) === null
+    ) {
+      errors.push(`Invalid rate on inventory item ${item.id}`)
+      return { backup: null, quarantine, errors }
+    }
+  }
+  if (hasDuplicateIds(validatedInv)) {
+    errors.push('Duplicate inventory item IDs detected')
+    return { backup: null, quarantine, errors }
+  }
+
+  const invIdSet = new Set(validatedInv.map((i) => i.id))
   const validBills: SavedBill[] = []
   for (const rawBill of rec.bills) {
     const bill = normalizeSavedBill(rawBill)
-    if (bill) {
-      validBills.push(bill)
+    if (!bill) {
+      quarantine.push({
+        id: generateId('quar'),
+        collection: 'bills',
+        reason: 'Malformed bill in backup',
+        raw: rawBill,
+        quarantinedAt: new Date().toISOString(),
+      })
+      continue
     }
+    // Check referential integrity of inventoryItemId and numeric rates
+    let badRef = false
+    for (const line of bill.items) {
+      if (
+        parseStrictNonNegativeRate(line.ratePerBox) === null ||
+        parseStrictNonNegativeRate(line.lineTotal) === null
+      ) {
+        badRef = true
+        break
+      }
+      if (line.inventoryItemId && !invIdSet.has(line.inventoryItemId)) {
+        badRef = true
+        break
+      }
+    }
+    if (badRef) {
+      quarantine.push({
+        id: generateId('quar'),
+        collection: 'bills',
+        reason: 'Dangling inventoryItemId or invalid rate in bill items',
+        raw: rawBill,
+        quarantinedAt: new Date().toISOString(),
+      })
+      continue
+    }
+    validBills.push(bill)
+  }
+
+  if (hasDuplicateIds(validBills)) {
+    errors.push('Duplicate bill IDs detected')
+    return { backup: null, quarantine, errors }
   }
 
   const rawSerial = Number(rec.nextInvoiceSerial)
@@ -1697,20 +2085,54 @@ export function validateFullShopBackup(data: unknown): FullShopBackup | null {
         .map((r) => normalizeTileReturn(r))
         .filter((r): r is TileReturnRecord => r !== null)
     : []
+  if (hasDuplicateIds(tileReturns)) {
+    errors.push('Duplicate tileReturn IDs detected')
+    return { backup: null, quarantine, errors }
+  }
 
   const employees = Array.isArray(rec.employees)
     ? rec.employees
         .map((e) => normalizeEmployee(e))
         .filter((e): e is EmployeeProfile => e !== null)
     : []
+  if (hasDuplicateIds(employees)) {
+    errors.push('Duplicate employee IDs detected')
+    return { backup: null, quarantine, errors }
+  }
 
   const expenses = Array.isArray(rec.expenses)
     ? rec.expenses
         .map((ex) => normalizeExpense(ex))
         .filter((ex): ex is ExpenseEntry => ex !== null)
     : []
+  if (hasDuplicateIds(expenses)) {
+    errors.push('Duplicate expense IDs detected')
+    return { backup: null, quarantine, errors }
+  }
 
-  return {
+  const customers = Array.isArray(rec.customers)
+    ? rec.customers
+        .map((c) => normalizeCustomerRecord(c))
+        .filter((c): c is CustomerRecord => c !== null)
+    : undefined
+  if (customers && hasDuplicateIds(customers)) {
+    errors.push('Duplicate customer IDs detected')
+    return { backup: null, quarantine, errors }
+  }
+
+  // Verify checksum when present in backup
+  if (typeof rec.checksum === 'string' && rec.checksum.trim()) {
+    const { checksum: _ignored, ...withoutChecksum } = rec
+    const expected = computeBackupChecksum(
+      withoutChecksum as Omit<FullShopBackup, 'checksum'>,
+    )
+    if (expected !== rec.checksum.trim()) {
+      errors.push('Backup checksum mismatch')
+      return { backup: null, quarantine, errors }
+    }
+  }
+
+  const backup: FullShopBackup = {
     version: 1,
     exportedAt:
       typeof rec.exportedAt === 'string'
@@ -1723,7 +2145,20 @@ export function validateFullShopBackup(data: unknown): FullShopBackup | null {
     tileReturns,
     employees,
     expenses,
+    ...(customers ? { customers } : {}),
+    ...(Array.isArray(rec.customTileSpecs)
+      ? { customTileSpecs: rec.customTileSpecs }
+      : {}),
+    ...(Array.isArray(rec.rooms) ? { rooms: rec.rooms } : {}),
+    ...(rec.billDraft !== undefined ? { billDraft: rec.billDraft } : {}),
+    ...(typeof rec.checksum === 'string' ? { checksum: rec.checksum } : {}),
   }
+
+  return { backup, quarantine, errors }
+}
+
+export function validateFullShopBackup(data: unknown): FullShopBackup | null {
+  return validateFullShopBackupDetailed(data).backup
 }
 
 export function getEmployeeDaysWorkedForMonth(
@@ -1734,19 +2169,82 @@ export function getEmployeeDaysWorkedForMonth(
   return Math.max(0, Math.min(31, Math.floor(Number(raw) || 0)))
 }
 
+function getEffectiveSalaryForMonth(
+  employee: EmployeeProfile,
+  monthKey: string,
+): Decimal {
+  const history = employee.salaryHistory ?? []
+  if (history.length > 0) {
+    const applicable = history
+      .filter((h) => h.effectiveFrom.slice(0, 7) <= monthKey)
+      .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))
+    if (applicable.length > 0) {
+      return parseNonNegativeDecimal(applicable[0].monthlySalary)
+    }
+    // If all salaryHistory entries are after monthKey, fall back to earliest hike's previousSalary
+    const earliestHike = [...(employee.hikeHistory ?? [])].sort((a, b) =>
+      a.date.localeCompare(b.date),
+    )[0]
+    if (earliestHike && earliestHike.date.slice(0, 7) > monthKey) {
+      return parseNonNegativeDecimal(earliestHike.previousSalary)
+    }
+  } else if ((employee.hikeHistory ?? []).length > 0) {
+    // Infer historical salary from hikeHistory when salaryHistory wasn't explicitly populated
+    const sortedHikes = [...employee.hikeHistory].sort((a, b) =>
+      a.date.localeCompare(b.date),
+    )
+    const futureHike = sortedHikes.find((h) => h.date.slice(0, 7) > monthKey)
+    if (futureHike) {
+      return parseNonNegativeDecimal(futureHike.previousSalary)
+    }
+  }
+  return parseNonNegativeDecimal(employee.monthlySalary)
+}
+
 export function computeEmployeeSalaryForMonth(
   employee: EmployeeProfile,
   monthKey: string,
 ): Decimal {
-  if (!employee.isActive) return new Decimal(0)
+  if (!employee.isActive) {
+    if (employee.deactivatedAt) {
+      if (monthKey > employee.deactivatedAt.slice(0, 7)) {
+        return new Decimal(0)
+      }
+    } else {
+      const currentMonthKey = new Date().toISOString().slice(0, 7)
+      const hasExplicitDays = (employee.daysWorkedByMonth?.[monthKey] ?? 0) > 0
+      if (monthKey >= currentMonthKey && !hasExplicitDays) {
+        return new Decimal(0)
+      }
+    }
+  }
   if (employee.joiningDate && employee.joiningDate.slice(0, 7) > monthKey) {
     return new Decimal(0)
   }
-  const baseSalary = parseNonNegativeDecimal(employee.monthlySalary)
+  const baseSalary = getEffectiveSalaryForMonth(employee, monthKey)
   if (baseSalary.lte(0)) return new Decimal(0)
-  const days = getEmployeeDaysWorkedForMonth(employee, monthKey)
+
+  let days = getEmployeeDaysWorkedForMonth(employee, monthKey)
+  let divisorDays = 30
+
+  // Prorate mid-month joiners by calendar days worked in their joining month
+  if (employee.joiningDate && employee.joiningDate.slice(0, 7) === monthKey) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(employee.joiningDate)
+    if (match) {
+      const year = Number(match[1])
+      const month = Number(match[2])
+      const joinDay = Number(match[3])
+      const calendarDaysInMonth = new Date(year, month, 0).getDate()
+      if (joinDay > 1 && joinDay <= calendarDaysInMonth) {
+        const eligibleCalendarDays = calendarDaysInMonth - joinDay + 1
+        days = Math.min(days, eligibleCalendarDays)
+        divisorDays = calendarDaysInMonth
+      }
+    }
+  }
+
   if (days <= 0) return new Decimal(0)
-  const ratio = Decimal.min(1, new Decimal(days).div(30))
+  const ratio = Decimal.min(1, new Decimal(days).div(divisorDays))
   return baseSalary.times(ratio).toDecimalPlaces(2)
 }
 
@@ -1758,18 +2256,35 @@ export function applyEmployeeHike(
 ): EmployeeProfile {
   const newSal = parseNonNegativeDecimal(newSalaryStr)
   if (newSal.lte(0)) return employee
+  const prevSalStr = parseNonNegativeDecimal(employee.monthlySalary).toFixed(2)
   const entry: EmployeeHikeEntry = {
-    id: `hike-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: generateId('hike'),
     date: hikeDate,
-    previousSalary: parseNonNegativeDecimal(employee.monthlySalary).toFixed(2),
+    previousSalary: prevSalStr,
     newSalary: newSal.toFixed(2),
     note: note?.trim() || undefined,
   }
+  const existingHistory = employee.salaryHistory ?? [
+    {
+      monthlySalary: prevSalStr,
+      effectiveFrom: employee.joiningDate,
+      note: 'Initial salary',
+    },
+  ]
+  const nextSalaryHistory: EmployeeSalaryHistoryEntry[] = [
+    ...existingHistory,
+    {
+      monthlySalary: newSal.toFixed(2),
+      effectiveFrom: hikeDate,
+      note: note?.trim() || undefined,
+    },
+  ]
   return {
     ...employee,
     monthlySalary: newSal.toFixed(2),
     hikeCount: (employee.hikeCount || 0) + 1,
     hikeHistory: [entry, ...(employee.hikeHistory ?? [])],
+    salaryHistory: nextSalaryHistory,
   }
 }
 
@@ -1777,7 +2292,11 @@ export function doesExpenseApplyToMonth(
   expense: ExpenseEntry,
   monthKey: string,
 ): boolean {
-  const startMonth = expense.date.slice(0, 7)
+  if (expense.deletedAt) return false
+  const startMonth = (expense.effectiveFrom ?? expense.date).slice(0, 7)
+  if (expense.effectiveTo && monthKey > expense.effectiveTo.slice(0, 7)) {
+    return false
+  }
   if (expense.frequency === 'monthly') {
     return startMonth <= monthKey
   }
@@ -1854,24 +2373,79 @@ export function analyzeStandaloneTileReturn(
   }
 }
 
+export function addReturnedBoxesToInventoryChecked(
+  inventory: InventoryItem[],
+  inventoryItemId: string | null,
+  boxesReturned: number,
+): { items: InventoryItem[]; discrepancy?: string } {
+  const add = Math.max(0, Math.floor(boxesReturned) || 0)
+  if (!inventoryItemId || add <= 0) return { items: inventory }
+  const exists = inventory.some((item) => item.id === inventoryItemId)
+  if (!exists) {
+    return {
+      items: inventory,
+      discrepancy: `Inventory item ${inventoryItemId} not found while adding ${add} returned box(es).`,
+    }
+  }
+  const now = new Date().toISOString()
+  return {
+    items: inventory.map((item) =>
+      item.id === inventoryItemId
+        ? {
+            ...item,
+            boxes: item.boxes + add,
+            addedAt: item.addedAt ?? item.updatedAt ?? now,
+            updatedAt: now,
+          }
+        : item,
+    ),
+  }
+}
+
 export function addReturnedBoxesToInventory(
   inventory: InventoryItem[],
   inventoryItemId: string | null,
   boxesReturned: number,
 ): InventoryItem[] {
-  const add = Math.max(0, Math.floor(boxesReturned) || 0)
-  if (!inventoryItemId || add <= 0) return inventory
+  return addReturnedBoxesToInventoryChecked(
+    inventory,
+    inventoryItemId,
+    boxesReturned,
+  ).items
+}
+
+export function reverseReturnedBoxesFromInventoryChecked(
+  inventory: InventoryItem[],
+  inventoryItemId: string | null,
+  boxesToRemove: number,
+): { items: InventoryItem[]; discrepancy?: string } {
+  const sub = Math.max(0, Math.floor(boxesToRemove) || 0)
+  if (!inventoryItemId || sub <= 0) return { items: inventory }
+  const target = inventory.find((item) => item.id === inventoryItemId)
+  if (!target) {
+    return {
+      items: inventory,
+      discrepancy: `Inventory item ${inventoryItemId} not found while reversing ${sub} returned box(es).`,
+    }
+  }
+  const discrepancy =
+    target.boxes < sub
+      ? `Inventory item "${target.name}" only has ${target.boxes} boxes; cannot cleanly reverse ${sub} boxes.`
+      : undefined
   const now = new Date().toISOString()
-  return inventory.map((item) =>
-    item.id === inventoryItemId
-      ? {
-          ...item,
-          boxes: item.boxes + add,
-          addedAt: item.addedAt ?? item.updatedAt ?? now,
-          updatedAt: now,
-        }
-      : item,
-  )
+  return {
+    items: inventory.map((item) =>
+      item.id === inventoryItemId
+        ? {
+            ...item,
+            boxes: Math.max(0, item.boxes - sub),
+            addedAt: item.addedAt ?? item.updatedAt ?? now,
+            updatedAt: now,
+          }
+        : item,
+    ),
+    discrepancy,
+  }
 }
 
 export function reverseReturnedBoxesFromInventory(
@@ -1879,19 +2453,48 @@ export function reverseReturnedBoxesFromInventory(
   inventoryItemId: string | null,
   boxesToRemove: number,
 ): InventoryItem[] {
-  const sub = Math.max(0, Math.floor(boxesToRemove) || 0)
-  if (!inventoryItemId || sub <= 0) return inventory
-  const now = new Date().toISOString()
-  return inventory.map((item) =>
-    item.id === inventoryItemId
-      ? {
-          ...item,
-          boxes: Math.max(0, item.boxes - sub),
-          addedAt: item.addedAt ?? item.updatedAt ?? now,
-          updatedAt: now,
-        }
-      : item,
+  return reverseReturnedBoxesFromInventoryChecked(
+    inventory,
+    inventoryItemId,
+    boxesToRemove,
+  ).items
+}
+
+export function validateLinkedReturnBoxes(
+  bill: SavedBill,
+  itemIndexOrId: number | string,
+  requestedBoxes: number,
+  alreadyReturnedBoxes = 0,
+  overrideReason?: string,
+): { valid: boolean; maxReturnable: number; error?: string } {
+  const item =
+    typeof itemIndexOrId === 'number'
+      ? bill.items[itemIndexOrId]
+      : bill.items.find(
+          (it) =>
+            it.id === itemIndexOrId || it.inventoryItemId === itemIndexOrId,
+        )
+  if (!item) {
+    return {
+      valid: false,
+      maxReturnable: 0,
+      error: 'Linked bill item not found.',
+    }
+  }
+  const sold = item.soldBoxes ?? item.boxes
+  const returnedSoFar = Math.max(
+    alreadyReturnedBoxes,
+    item.returnedBoxes ?? 0,
   )
+  const maxReturnable = Math.max(0, sold - returnedSoFar)
+  if (requestedBoxes <= maxReturnable || (overrideReason && overrideReason.trim().length > 0)) {
+    return { valid: true, maxReturnable }
+  }
+  return {
+    valid: false,
+    maxReturnable,
+    error: `Requested ${requestedBoxes} boxes exceeds net returnable ${maxReturnable} boxes (sold ${sold}, already returned ${returnedSoFar}). Provide an override reason to proceed.`,
+  }
 }
 
 export function restoreInventoryFromBill(
@@ -1900,10 +2503,15 @@ export function restoreInventoryFromBill(
 ): InventoryItem[] {
   const restoreMap = new Map<string, number>()
   for (const item of bill.items) {
-    if (!item.inventoryItemId || item.boxes <= 0) continue
+    if (!item.inventoryItemId) continue
+    const netBoxes =
+      item.soldBoxes !== undefined
+        ? Math.max(0, item.soldBoxes - (item.returnedBoxes ?? 0))
+        : Math.max(0, item.boxes)
+    if (netBoxes <= 0) continue
     restoreMap.set(
       item.inventoryItemId,
-      (restoreMap.get(item.inventoryItemId) ?? 0) + item.boxes,
+      (restoreMap.get(item.inventoryItemId) ?? 0) + netBoxes,
     )
   }
   if (restoreMap.size === 0) return inventory
@@ -2124,7 +2732,7 @@ export function applyBillBoxReturn(
   }
 
   const returnLog: BillReturnEntry = {
-    id: `ret-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: generateId('ret'),
     date: returnDate,
     boxesReturned: preview.totalBoxesReturned,
     amountAdjusted: preview.returnEffectiveAmount.toFixed(2),

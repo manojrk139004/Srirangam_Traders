@@ -12,14 +12,17 @@ import {
 } from 'lucide-react'
 import {
   computeBillAnalytics,
+  computeEmployeeSalaryForMonthExtended,
   diffDaysBetweenIso,
+  doesExpenseApplyToMonthExtended,
+  type ExtendedEmployeeProfile,
+  type ExtendedExpenseEntry,
   formatMonthLabel,
 } from '../lib/billAnalytics'
 import {
   applyEmployeeHike,
-  computeEmployeeSalaryForMonth,
-  doesExpenseApplyToMonth,
   type EmployeeProfile,
+  type EmployeeSalaryHistoryEntry,
   EXPENSE_CATEGORIES,
   type ExpenseCategory,
   type ExpenseEntry,
@@ -89,11 +92,13 @@ export default function ExpensesTab({
   const [empDefaultDays, setEmpDefaultDays] = useState('30')
   const [empError, setEmpError] = useState('')
 
-  // Hike modal state
+  // Hike / Salary Correction modal state
   const [hikeTargetId, setHikeTargetId] = useState<string | null>(null)
+  const [hikeMode, setHikeMode] = useState<'hike' | 'correction'>('hike')
   const [hikeNewSalary, setHikeNewSalary] = useState('')
   const [hikeDate, setHikeDate] = useState(todayDate)
   const [hikeNote, setHikeNote] = useState('')
+  const [hikeError, setHikeError] = useState('')
 
   // Expense form state
   const [expEditId, setExpEditId] = useState<string | null>(null)
@@ -102,8 +107,31 @@ export default function ExpensesTab({
   const [expAmount, setExpAmount] = useState('')
   const [expFrequency, setExpFrequency] = useState<ExpenseFrequency>('monthly')
   const [expDate, setExpDate] = useState(todayDate)
+  const [expEffectiveFrom, setExpEffectiveFrom] = useState(todayDate)
+  const [expEffectiveTo, setExpEffectiveTo] = useState('')
   const [expNote, setExpNote] = useState('')
   const [expError, setExpError] = useState('')
+
+  // Soft-delete confirmation modal state
+  const [deleteConfirm, setDeleteConfirm] = useState<{
+    type: 'employee' | 'expense'
+    id: string
+    name: string
+  } | null>(null)
+
+  const activeEmployees = useMemo(
+    () =>
+      (employees as ExtendedEmployeeProfile[]).filter(
+        (e) => !e.deletedAt && !e.deactivatedAt,
+      ),
+    [employees],
+  )
+
+  const activeExpenses = useMemo(
+    () =>
+      (expenses as ExtendedExpenseEntry[]).filter((ex) => !ex.deletedAt),
+    [expenses],
+  )
 
   const report = useMemo(
     () =>
@@ -119,8 +147,8 @@ export default function ExpensesTab({
   )
 
   const hikeTarget = useMemo(
-    () => employees.find((e) => e.id === hikeTargetId) ?? null,
-    [employees, hikeTargetId],
+    () => activeEmployees.find((e) => e.id === hikeTargetId) ?? null,
+    [activeEmployees, hikeTargetId],
   )
 
   function showNotice(msg: string) {
@@ -159,13 +187,14 @@ export default function ExpensesTab({
 
     if (empEditId) {
       onChangeEmployees(
-        employees.map((emp) =>
+        (employees as ExtendedEmployeeProfile[]).map((emp) =>
           emp.id === empEditId
             ? {
                 ...emp,
                 name: cleanName,
                 role: empRole.trim() || 'Staff',
                 joiningDate: empJoiningDate || todayDate,
+                effectiveFrom: empJoiningDate || emp.effectiveFrom || todayDate,
                 monthlySalary: sal.toFixed(2),
                 defaultWorkingDays: days,
               }
@@ -177,16 +206,24 @@ export default function ExpensesTab({
       return
     }
 
-    const newEmp: EmployeeProfile = {
+    const joinDate = empJoiningDate || todayDate
+    const initialHistory: EmployeeSalaryHistoryEntry = {
+      monthlySalary: sal.toFixed(2),
+      effectiveFrom: joinDate,
+      note: 'Initial salary',
+    }
+    const newEmp: ExtendedEmployeeProfile = {
       id: `emp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
       role: empRole.trim() || 'Showroom / Godown',
-      joiningDate: empJoiningDate || todayDate,
+      joiningDate: joinDate,
+      effectiveFrom: joinDate,
       monthlySalary: sal.toFixed(2),
       defaultWorkingDays: days,
       daysWorkedByMonth: {},
       hikeCount: 0,
       hikeHistory: [],
+      salaryHistory: [initialHistory],
       isActive: true,
       createdAt: new Date().toISOString(),
     }
@@ -216,26 +253,62 @@ export default function ExpensesTab({
 
   function handleConfirmHike() {
     if (!hikeTarget) return
+    const currentSal = parseNonNegativeDecimal(hikeTarget.monthlySalary)
     const newSal = parseNonNegativeDecimal(hikeNewSalary)
-    if (newSal.lte(0)) return
+    if (newSal.lte(0)) {
+      setHikeError('Enter a valid monthly salary.')
+      return
+    }
+    if (hikeMode === 'hike' && newSal.lte(currentSal)) {
+      setHikeError(
+        'New salary must be greater than current salary for a hike. Switch to "Salary Correction" to lower or adjust pay.',
+      )
+      return
+    }
+    if (hikeMode === 'correction' && newSal.eq(currentSal)) {
+      setHikeError('New salary must differ from current salary.')
+      return
+    }
+
+    const effDate = hikeDate || todayDate
+    const salEntry: EmployeeSalaryHistoryEntry = {
+      monthlySalary: newSal.toFixed(2),
+      effectiveFrom: effDate,
+      note:
+        hikeNote.trim() ||
+        (hikeMode === 'hike' ? 'Salary hike' : 'Salary correction'),
+    }
+
     onChangeEmployees(
-      employees.map((emp) =>
-        emp.id === hikeTarget.id
-          ? applyEmployeeHike(
-              emp,
-              hikeNewSalary,
-              hikeDate || todayDate,
-              hikeNote,
-            )
-          : emp,
-      ),
+      (employees as ExtendedEmployeeProfile[]).map((emp) => {
+        if (emp.id !== hikeTarget.id) return emp
+        if (hikeMode === 'hike') {
+          const hiked = applyEmployeeHike(
+            emp,
+            hikeNewSalary,
+            effDate,
+            hikeNote,
+          ) as ExtendedEmployeeProfile
+          return {
+            ...hiked,
+            salaryHistory: [salEntry, ...(emp.salaryHistory ?? [])],
+          }
+        }
+        // Salary Correction: adjust monthlySalary & record in salaryHistory without incrementing hikeCount
+        return {
+          ...emp,
+          monthlySalary: newSal.toFixed(2),
+          salaryHistory: [salEntry, ...(emp.salaryHistory ?? [])],
+        }
+      }),
     )
     showNotice(
-      `Salary updated for "${hikeTarget.name}" to ${formatINRExactTwoDecimals(newSal)}/month.`,
+      `${hikeMode === 'hike' ? 'Salary hike' : 'Salary correction'} saved for "${hikeTarget.name}" (${formatINRExactTwoDecimals(newSal)}/month).`,
     )
     setHikeTargetId(null)
     setHikeNewSalary('')
     setHikeNote('')
+    setHikeError('')
   }
 
   function resetExpForm() {
@@ -245,6 +318,8 @@ export default function ExpensesTab({
     setExpAmount('')
     setExpFrequency('monthly')
     setExpDate(todayDate)
+    setExpEffectiveFrom(todayDate)
+    setExpEffectiveTo('')
     setExpNote('')
     setExpError('')
   }
@@ -261,10 +336,21 @@ export default function ExpensesTab({
       setExpError('Enter a valid expense amount.')
       return
     }
+    const baseDate = expDate || todayDate
+    const effFrom =
+      expFrequency === 'monthly' ? expEffectiveFrom || baseDate : undefined
+    const effTo =
+      expFrequency === 'monthly' && expEffectiveTo.trim()
+        ? expEffectiveTo.trim()
+        : undefined
+    if (effFrom && effTo && effTo < effFrom) {
+      setExpError('Effective To date cannot be before Effective From date.')
+      return
+    }
 
     if (expEditId) {
       onChangeExpenses(
-        expenses.map((ex) =>
+        (expenses as ExtendedExpenseEntry[]).map((ex) =>
           ex.id === expEditId
             ? {
                 ...ex,
@@ -272,7 +358,9 @@ export default function ExpensesTab({
                 category: expCategory,
                 amount: amt.toFixed(2),
                 frequency: expFrequency,
-                date: expDate || todayDate,
+                date: baseDate,
+                effectiveFrom: effFrom,
+                effectiveTo: effTo,
                 note: expNote.trim() || undefined,
               }
             : ex,
@@ -283,13 +371,15 @@ export default function ExpensesTab({
       return
     }
 
-    const newExp: ExpenseEntry = {
+    const newExp: ExtendedExpenseEntry = {
       id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: cleanTitle,
       category: expCategory,
       amount: amt.toFixed(2),
       frequency: expFrequency,
-      date: expDate || todayDate,
+      date: baseDate,
+      effectiveFrom: effFrom,
+      effectiveTo: effTo,
       note: expNote.trim() || undefined,
       createdAt: new Date().toISOString(),
     }
@@ -298,6 +388,31 @@ export default function ExpensesTab({
       `Added ${expCategory}: "${cleanTitle}" (${formatINRExactTwoDecimals(amt)}).`,
     )
     resetExpForm()
+  }
+
+  function handleConfirmSoftDelete() {
+    if (!deleteConfirm) return
+    const deletedAt = new Date().toISOString()
+    if (deleteConfirm.type === 'employee') {
+      onChangeEmployees(
+        (employees as ExtendedEmployeeProfile[]).map((emp) =>
+          emp.id === deleteConfirm.id
+            ? { ...emp, isActive: false, deactivatedAt: deletedAt, deletedAt }
+            : emp,
+        ),
+      )
+      if (empEditId === deleteConfirm.id) resetEmpForm()
+      showNotice(`Removed employee "${deleteConfirm.name}".`)
+    } else {
+      onChangeExpenses(
+        (expenses as ExtendedExpenseEntry[]).map((ex) =>
+          ex.id === deleteConfirm.id ? { ...ex, deletedAt } : ex,
+        ),
+      )
+      if (expEditId === deleteConfirm.id) resetExpForm()
+      showNotice(`Removed expense "${deleteConfirm.name}".`)
+    }
+    setDeleteConfirm(null)
   }
 
   const monthLabel = formatMonthLabel(selectedMonth)
@@ -451,7 +566,7 @@ export default function ExpensesTab({
           <div>
             <h2 className="card-title">
               <Users size={18} color="var(--accent)" />
-              Employees &amp; Salaries ({employees.length})
+              Employees &amp; Salaries ({activeEmployees.length})
             </h2>
           </div>
           {empEditId && (
@@ -569,7 +684,7 @@ export default function ExpensesTab({
             </div>
           )}
 
-          {employees.length === 0 ? (
+          {activeEmployees.length === 0 ? (
             <div className="empty-state" style={{ marginTop: 14 }}>
               No employees added yet. Add showroom &amp; godown staff above to
               track salaries, joining days, hikes, and monthly deductions.
@@ -593,7 +708,7 @@ export default function ExpensesTab({
                   </tr>
                 </thead>
                 <tbody>
-                  {employees.map((emp) => {
+                  {activeEmployees.map((emp) => {
                     const tenureDays = diffDaysBetweenIso(
                       emp.joiningDate,
                       todayDate,
@@ -602,7 +717,7 @@ export default function ExpensesTab({
                       emp,
                       selectedMonth,
                     )
-                    const payable = computeEmployeeSalaryForMonth(
+                    const payable = computeEmployeeSalaryForMonthExtended(
                       emp,
                       selectedMonth,
                     )
@@ -688,9 +803,11 @@ export default function ExpensesTab({
                               className="btn btn-light btn-xs"
                               onClick={() => {
                                 setHikeTargetId(emp.id)
+                                setHikeMode('hike')
                                 setHikeNewSalary(emp.monthlySalary)
                                 setHikeDate(todayDate)
                                 setHikeNote('')
+                                setHikeError('')
                               }}
                             >
                               Give Hike
@@ -715,9 +832,11 @@ export default function ExpensesTab({
                               className="btn-icon"
                               aria-label={`Delete employee ${emp.name}`}
                               onClick={() =>
-                                onChangeEmployees(
-                                  employees.filter((x) => x.id !== emp.id),
-                                )
+                                setDeleteConfirm({
+                                  type: 'employee',
+                                  id: emp.id,
+                                  name: emp.name,
+                                })
                               }
                             >
                               <Trash2 size={14} />
@@ -740,7 +859,7 @@ export default function ExpensesTab({
           <div>
             <h2 className="card-title">
               <Building2 size={18} color="var(--accent)" />
-              Shop Rent, Godown Rent, Electricity, EMI &amp; Misc ({expenses.length})
+              Shop Rent, Godown Rent, Electricity, EMI &amp; Misc ({activeExpenses.length})
             </h2>
           </div>
           {expEditId && (
@@ -845,15 +964,45 @@ export default function ExpensesTab({
 
             <div>
               <label className="field-label" htmlFor="exp-date">
-                {expFrequency === 'monthly' ? 'Start Date' : 'Expense Date'}
+                {expFrequency === 'monthly' ? 'Bill / Entry Date' : 'Expense Date'}
               </label>
               <input
                 id="exp-date"
                 type="date"
                 value={expDate}
-                onChange={(e) => setExpDate(e.target.value)}
+                onChange={(e) => {
+                  setExpDate(e.target.value)
+                  if (!expEditId) setExpEffectiveFrom(e.target.value)
+                }}
               />
             </div>
+
+            {expFrequency === 'monthly' && (
+              <>
+                <div>
+                  <label className="field-label" htmlFor="exp-eff-from">
+                    Effective From
+                  </label>
+                  <input
+                    id="exp-eff-from"
+                    type="date"
+                    value={expEffectiveFrom}
+                    onChange={(e) => setExpEffectiveFrom(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="exp-eff-to">
+                    Effective To (Optional)
+                  </label>
+                  <input
+                    id="exp-eff-to"
+                    type="date"
+                    value={expEffectiveTo}
+                    onChange={(e) => setExpEffectiveTo(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
 
             <div style={{ alignSelf: 'end' }}>
               <button
@@ -894,7 +1043,7 @@ export default function ExpensesTab({
             ))}
           </div>
 
-          {expenses.length === 0 ? (
+          {activeExpenses.length === 0 ? (
             <div className="empty-state">
               No shop expenses added yet. Add Shop Rent, Godown Rent,
               Electricity, EMI, or Misc expenses above.
@@ -907,7 +1056,7 @@ export default function ExpensesTab({
                     <th>Expense Title</th>
                     <th>Category</th>
                     <th>Frequency</th>
-                    <th>Date / Start</th>
+                    <th>Date / Effective Window</th>
                     <th className="num">Amount (₹)</th>
                     <th className="num">Status</th>
                     <th className="num" style={{ width: 110 }}>
@@ -916,8 +1065,12 @@ export default function ExpensesTab({
                   </tr>
                 </thead>
                 <tbody>
-                  {expenses.map((ex) => {
-                    const applies = doesExpenseApplyToMonth(ex, selectedMonth)
+                  {activeExpenses.map((ex) => {
+                    const applies = doesExpenseApplyToMonthExtended(
+                      ex,
+                      selectedMonth,
+                    )
+                    const effFrom = ex.effectiveFrom || ex.date
                     return (
                       <tr key={ex.id}>
                         <td style={{ fontWeight: 700 }}>{ex.title}</td>
@@ -935,7 +1088,23 @@ export default function ExpensesTab({
                               : 'One-Time'}
                           </span>
                         </td>
-                        <td className="mono">{ex.date}</td>
+                        <td className="mono">
+                          {ex.frequency === 'monthly' ? (
+                            <>
+                              <div>{effFrom}</div>
+                              <div
+                                style={{
+                                  fontSize: '0.74rem',
+                                  color: 'var(--ink-subtle)',
+                                }}
+                              >
+                                to {ex.effectiveTo || 'Ongoing'}
+                              </div>
+                            </>
+                          ) : (
+                            ex.date
+                          )}
+                        </td>
                         <td className="num mono" style={{ fontWeight: 700 }}>
                           {formatINRExactTwoDecimals(
                             parseNonNegativeDecimal(ex.amount),
@@ -960,6 +1129,8 @@ export default function ExpensesTab({
                                 setExpAmount(ex.amount)
                                 setExpFrequency(ex.frequency)
                                 setExpDate(ex.date)
+                                setExpEffectiveFrom(ex.effectiveFrom ?? ex.date)
+                                setExpEffectiveTo(ex.effectiveTo ?? '')
                                 setExpNote(ex.note ?? '')
                                 setExpError('')
                               }}
@@ -971,9 +1142,11 @@ export default function ExpensesTab({
                               className="btn-icon"
                               aria-label={`Delete expense ${ex.title}`}
                               onClick={() =>
-                                onChangeExpenses(
-                                  expenses.filter((x) => x.id !== ex.id),
-                                )
+                                setDeleteConfirm({
+                                  type: 'expense',
+                                  id: ex.id,
+                                  name: ex.title,
+                                })
                               }
                             >
                               <Trash2 size={14} />
@@ -990,132 +1163,276 @@ export default function ExpensesTab({
         </form>
       </section>
 
-      {/* Give Hike Modal */}
-      {hikeTarget && (
+      {/* Give Hike / Salary Correction Modal */}
+      {hikeTarget && (() => {
+        const currentSal = parseNonNegativeDecimal(hikeTarget.monthlySalary)
+        const newSal = parseNonNegativeDecimal(hikeNewSalary)
+        const isValidSave =
+          newSal.gt(0) &&
+          (hikeMode === 'hike'
+            ? newSal.gt(currentSal)
+            : !newSal.eq(currentSal))
+        return (
+          <div
+            className="bill-modal-backdrop no-print"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="hike-modal-title"
+          >
+            <div className="bill-modal-box" style={{ maxWidth: 540 }}>
+              <div className="bill-modal-header">
+                <div>
+                  <div className="bill-modal-tag">
+                    Salary Revision ({hikeTarget.hikeCount}{' '}
+                    {hikeTarget.hikeCount === 1 ? 'hike' : 'hikes'} given)
+                  </div>
+                  <h3 id="hike-modal-title" style={{ margin: '4px 0 0' }}>
+                    {hikeMode === 'hike' ? 'Give Hike' : 'Salary Correction'} —{' '}
+                    {hikeTarget.name}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label="Close hike modal"
+                  onClick={() => setHikeTargetId(null)}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 8,
+                  marginTop: 12,
+                }}
+              >
+                <button
+                  type="button"
+                  className={`chip-btn ${hikeMode === 'hike' ? 'active' : ''}`}
+                  style={
+                    hikeMode === 'hike'
+                      ? {
+                          background: 'var(--accent)',
+                          color: '#fff',
+                          borderColor: 'var(--accent)',
+                        }
+                      : undefined
+                  }
+                  onClick={() => {
+                    setHikeMode('hike')
+                    setHikeError('')
+                  }}
+                >
+                  Salary Hike (Increase)
+                </button>
+                <button
+                  type="button"
+                  className={`chip-btn ${hikeMode === 'correction' ? 'active' : ''}`}
+                  style={
+                    hikeMode === 'correction'
+                      ? {
+                          background: 'var(--accent)',
+                          color: '#fff',
+                          borderColor: 'var(--accent)',
+                        }
+                      : undefined
+                  }
+                  onClick={() => {
+                    setHikeMode('correction')
+                    setHikeError('')
+                  }}
+                >
+                  Salary Correction
+                </button>
+              </div>
+
+              <div className="ledger-pay-box" style={{ marginTop: 12 }}>
+                <div style={{ fontSize: '0.84rem', marginBottom: 10 }}>
+                  Current Monthly Salary:{' '}
+                  <strong className="mono">
+                    {formatINRExactTwoDecimals(currentSal)}
+                  </strong>
+                </div>
+                <div className="ledger-pay-grid">
+                  <div>
+                    <label className="field-label" htmlFor="hike-new-sal">
+                      New Monthly Salary (₹)
+                    </label>
+                    <div className="price-input-wrap" style={{ width: '100%' }}>
+                      <span className="price-prefix">₹</span>
+                      <input
+                        id="hike-new-sal"
+                        type="text"
+                        inputMode="decimal"
+                        className="mono"
+                        value={hikeNewSalary}
+                        onChange={(e) => {
+                          const clean = sanitizeDecimal(e.target.value)
+                          if (clean !== null) {
+                            setHikeNewSalary(clean)
+                            setHikeError('')
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="hike-date">
+                      Effective From
+                    </label>
+                    <input
+                      id="hike-date"
+                      type="date"
+                      value={hikeDate}
+                      onChange={(e) => setHikeDate(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="hike-note">
+                      Note (Optional)
+                    </label>
+                    <input
+                      id="hike-note"
+                      type="text"
+                      placeholder={
+                        hikeMode === 'hike'
+                          ? 'e.g. Annual increment'
+                          : 'e.g. Role / pay adjustment'
+                      }
+                      value={hikeNote}
+                      onChange={(e) => setHikeNote(e.target.value)}
+                    />
+                  </div>
+                </div>
+                {hikeMode === 'hike' &&
+                  newSal.gt(0) &&
+                  newSal.lte(currentSal) && (
+                    <div
+                      style={{
+                        color: 'var(--danger)',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
+                        marginTop: 8,
+                      }}
+                    >
+                      New salary must be greater than{' '}
+                      {formatINRExactTwoDecimals(currentSal)} for a hike. Use
+                      &ldquo;Salary Correction&rdquo; to lower pay.
+                    </div>
+                  )}
+                {hikeError && (
+                  <div
+                    style={{
+                      color: 'var(--danger)',
+                      fontSize: '0.8rem',
+                      fontWeight: 600,
+                      marginTop: 8,
+                    }}
+                  >
+                    {hikeError}
+                  </div>
+                )}
+              </div>
+
+              {hikeTarget.hikeHistory.length > 0 && (
+                <div style={{ marginTop: 14 }}>
+                  <div className="sum-sub-heading">
+                    Past Hike History ({hikeTarget.hikeHistory.length})
+                  </div>
+                  <div className="ledger-history-list">
+                    {hikeTarget.hikeHistory.map((h) => (
+                      <div key={h.id} className="ledger-history-row">
+                        <span className="mono">
+                          <strong>{h.date}</strong> ·{' '}
+                          {formatINRExactTwoDecimals(
+                            parseNonNegativeDecimal(h.previousSalary),
+                          )}{' '}
+                          →{' '}
+                          <strong>
+                            {formatINRExactTwoDecimals(
+                              parseNonNegativeDecimal(h.newSalary),
+                            )}
+                          </strong>
+                          {h.note ? ` (${h.note})` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="bill-modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-light"
+                  onClick={() => setHikeTargetId(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!isValidSave}
+                  onClick={handleConfirmHike}
+                >
+                  {hikeMode === 'hike'
+                    ? 'Save Salary Hike'
+                    : 'Save Salary Correction'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
+      {/* Soft-Delete Confirmation Modal */}
+      {deleteConfirm && (
         <div
           className="bill-modal-backdrop no-print"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="hike-modal-title"
+          aria-labelledby="delete-confirm-title"
         >
-          <div className="bill-modal-box" style={{ maxWidth: 540 }}>
+          <div className="bill-modal-box" style={{ maxWidth: 440 }}>
             <div className="bill-modal-header">
               <div>
-                <div className="bill-modal-tag">
-                  Salary Revision ({hikeTarget.hikeCount}{' '}
-                  {hikeTarget.hikeCount === 1 ? 'hike' : 'hikes'} given)
-                </div>
-                <h3 id="hike-modal-title" style={{ margin: '4px 0 0' }}>
-                  Give Hike — {hikeTarget.name}
+                <div className="bill-modal-tag">Confirm Removal</div>
+                <h3 id="delete-confirm-title" style={{ margin: '4px 0 0' }}>
+                  Remove{' '}
+                  {deleteConfirm.type === 'employee' ? 'Employee' : 'Expense'}?
                 </h3>
               </div>
               <button
                 type="button"
                 className="btn-icon"
-                aria-label="Close hike modal"
-                onClick={() => setHikeTargetId(null)}
+                aria-label="Close confirmation dialog"
+                onClick={() => setDeleteConfirm(null)}
               >
                 <X size={18} />
               </button>
             </div>
-
-            <div className="ledger-pay-box" style={{ marginTop: 14 }}>
-              <div style={{ fontSize: '0.84rem', marginBottom: 10 }}>
-                Current Monthly Salary:{' '}
-                <strong className="mono">
-                  {formatINRExactTwoDecimals(
-                    parseNonNegativeDecimal(hikeTarget.monthlySalary),
-                  )}
-                </strong>
-              </div>
-              <div className="ledger-pay-grid">
-                <div>
-                  <label className="field-label" htmlFor="hike-new-sal">
-                    New Monthly Salary (₹)
-                  </label>
-                  <div className="price-input-wrap" style={{ width: '100%' }}>
-                    <span className="price-prefix">₹</span>
-                    <input
-                      id="hike-new-sal"
-                      type="text"
-                      inputMode="decimal"
-                      className="mono"
-                      value={hikeNewSalary}
-                      onChange={(e) => {
-                        const clean = sanitizeDecimal(e.target.value)
-                        if (clean !== null) setHikeNewSalary(clean)
-                      }}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="hike-date">
-                    Effective Date
-                  </label>
-                  <input
-                    id="hike-date"
-                    type="date"
-                    value={hikeDate}
-                    onChange={(e) => setHikeDate(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="hike-note">
-                    Note (Optional)
-                  </label>
-                  <input
-                    id="hike-note"
-                    type="text"
-                    placeholder="e.g. Annual increment"
-                    value={hikeNote}
-                    onChange={(e) => setHikeNote(e.target.value)}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {hikeTarget.hikeHistory.length > 0 && (
-              <div style={{ marginTop: 14 }}>
-                <div className="sum-sub-heading">
-                  Past Hike History ({hikeTarget.hikeHistory.length})
-                </div>
-                <div className="ledger-history-list">
-                  {hikeTarget.hikeHistory.map((h) => (
-                    <div key={h.id} className="ledger-history-row">
-                      <span className="mono">
-                        <strong>{h.date}</strong> ·{' '}
-                        {formatINRExactTwoDecimals(
-                          parseNonNegativeDecimal(h.previousSalary),
-                        )}{' '}
-                        →{' '}
-                        <strong>
-                          {formatINRExactTwoDecimals(
-                            parseNonNegativeDecimal(h.newSalary),
-                          )}
-                        </strong>
-                        {h.note ? ` (${h.note})` : ''}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
+            <p style={{ marginTop: 12, fontSize: '0.9rem' }}>
+              Are you sure you want to remove{' '}
+              <strong>{deleteConfirm.name}</strong>? It will be archived and
+              excluded from active calculations.
+            </p>
             <div className="bill-modal-actions">
               <button
                 type="button"
                 className="btn btn-light"
-                onClick={() => setHikeTargetId(null)}
+                onClick={() => setDeleteConfirm(null)}
               >
                 Cancel
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={parseNonNegativeDecimal(hikeNewSalary).lte(0)}
-                onClick={handleConfirmHike}
+                style={{ background: 'var(--danger)', borderColor: 'var(--danger)' }}
+                onClick={handleConfirmSoftDelete}
               >
-                Save Salary Hike
+                Confirm Remove
               </button>
             </div>
           </div>
