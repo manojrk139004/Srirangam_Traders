@@ -11,14 +11,6 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 
-function getTodayFormatted(): string {
-  const now = new Date()
-  const dd = String(now.getDate()).padStart(2, '0')
-  const mm = String(now.getMonth() + 1).padStart(2, '0')
-  const yyyy = now.getFullYear()
-  return `${dd}-${mm}-${yyyy}`
-}
-
 export default function LoginScreen() {
   const { user, role, isConfigured, loading, error, signIn, signOutUser } =
     useAuth()
@@ -27,7 +19,6 @@ export default function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
-  const [roleHint, setRoleHint] = useState<'owner' | 'staff'>('owner')
 
   const displayError = localError || error
 
@@ -53,12 +44,12 @@ export default function LoginScreen() {
 
   return (
     <main className="login-split">
-      {/* Left Architectural Hero Panel */}
+      {/* Left Showroom Photo Panel */}
       <section className="login-hero-col">
         <div className="login-hero-card">
           <img
             src="/shop-bg.jpg"
-            alt="Sri Rangam Traders showroom display in Pavagada"
+            alt="Sri Rangam Traders showroom in Pavagada"
             className="login-hero-img"
           />
           <div className="login-hero-overlay" />
@@ -68,112 +59,40 @@ export default function LoginScreen() {
               <div className="login-hero-crest">
                 <Grid2x2 size={21} />
               </div>
-              <div>
-                <div
-                  style={{
-                    fontSize: '0.95rem',
-                    fontWeight: 700,
-                    color: '#FFFFFF',
-                    letterSpacing: '-0.01em',
-                  }}
-                >
-                  Sri Rangam Traders
-                </div>
-                <div style={{ fontSize: '0.76rem', color: '#F3EFEA' }}>
-                  Pavagada, Karnataka
-                </div>
+              <div
+                style={{
+                  fontSize: '0.95rem',
+                  fontWeight: 700,
+                  color: '#FFFFFF',
+                  letterSpacing: '-0.01em',
+                }}
+              >
+                Sri Rangam Traders
               </div>
             </div>
           </header>
 
           <div className="login-hero-bottom">
-            <div>
-              <p className="login-hero-eyebrow">
-                Architectural Tiles &amp; Sanitaryware
-              </p>
-              <h1 className="login-hero-title">
-                Sri Rangam Traders — Pavagada
-              </h1>
-              <p className="login-hero-sub">
-                Precision Billing, Live Godown Control &amp; Showroom Intelligence.
-              </p>
-            </div>
-
-            <div className="login-hero-meta">
-              <div>
-                <div className="login-hero-meta-label">Showroom Tier</div>
-                <div className="login-hero-meta-val">V2 Live</div>
-              </div>
-              <div>
-                <div className="login-hero-meta-label">Showroom Date</div>
-                <div className="login-hero-meta-val">{getTodayFormatted()}</div>
-              </div>
-            </div>
+            <h1 className="login-hero-title">Sri Rangam Traders</h1>
           </div>
         </div>
       </section>
 
-      {/* Right Centered Porcelain Login Card */}
+      {/* Right Centered Sign In Card */}
       <section className="login-panel-col">
         <article className="login-card">
-          <header style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="login-card-top">
-              <span
-                style={{
-                  fontSize: '0.72rem',
-                  fontWeight: 600,
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.08em',
-                  color: 'var(--ink-subtle)',
-                }}
-              >
-                Counter Access
-              </span>
-              <div
-                className="login-role-pills"
-                role="group"
-                aria-label="Role selector"
-              >
-                <button
-                  type="button"
-                  className={`login-role-pill ${roleHint === 'owner' ? 'active' : ''}`}
-                  onClick={() => setRoleHint('owner')}
-                >
-                  Owner
-                </button>
-                <button
-                  type="button"
-                  className={`login-role-pill ${roleHint === 'staff' ? 'active' : ''}`}
-                  onClick={() => setRoleHint('staff')}
-                >
-                  Floor Staff
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <h2
-                style={{
-                  margin: 0,
-                  fontSize: '1.5rem',
-                  fontWeight: 600,
-                  letterSpacing: '-0.02em',
-                  color: 'var(--ink)',
-                }}
-              >
-                Showroom Sign In
-              </h2>
-              <p
-                style={{
-                  margin: '6px 0 0',
-                  fontSize: '0.86rem',
-                  color: 'var(--ink-subtle)',
-                  lineHeight: 1.45,
-                }}
-              >
-                Sync today&apos;s paper bill serial and live godown stock.
-              </p>
-            </div>
+          <header>
+            <h2
+              style={{
+                margin: 0,
+                fontSize: '1.5rem',
+                fontWeight: 600,
+                letterSpacing: '-0.02em',
+                color: 'var(--ink)',
+              }}
+            >
+              Sign In
+            </h2>
           </header>
 
           {!isConfigured && (
@@ -286,11 +205,7 @@ export default function LoginScreen() {
                     type="email"
                     autoComplete="email"
                     className="login-input"
-                    placeholder={
-                      roleHint === 'owner'
-                        ? 'owner@srirangamtraders.in'
-                        : 'staff@srirangamtraders.in'
-                    }
+                    placeholder="you@srirangamtraders.in"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     disabled={!isConfigured || submitting || loading}
@@ -372,7 +287,7 @@ export default function LoginScreen() {
                     Signing In...
                   </>
                 ) : (
-                  'Sign In to Counter'
+                  'Sign In'
                 )}
               </button>
             </form>
