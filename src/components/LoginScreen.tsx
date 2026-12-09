@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Eye,
   EyeOff,
-  Grid2x2,
   Loader2,
   Lock,
   LogOut,
@@ -54,13 +53,7 @@ export default function LoginScreen() {
           />
           <div className="login-hero-overlay" />
 
-          <header className="login-hero-top">
-            <div className="login-hero-crest">
-              <Grid2x2 size={22} />
-            </div>
-          </header>
-
-          <div className="login-hero-bottom">
+          <div className="login-hero-bottom" style={{ marginTop: 'auto' }}>
             <h1 className="login-hero-title">Sri Rangam Traders</h1>
           </div>
         </div>
