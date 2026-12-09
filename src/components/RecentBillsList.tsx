@@ -246,7 +246,19 @@ export default function RecentBillsList({
                       )}
                     </td>
                     <td data-label="Payment">
-                      <span className="cat-pill">{bill.paymentMode}</span>
+                      <span className="cat-pill">
+                        {split
+                          ? [
+                              splitCash?.gt(0) ? 'Cash' : '',
+                              splitUpi?.gt(0) ? 'UPI' : '',
+                              parseNonNegativeDecimal(split.creditBalance).gt(0)
+                                ? 'Credit / Balance'
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' + ') || bill.paymentMode
+                          : bill.paymentMode}
+                      </span>
                       {split &&
                         splitCash &&
                         splitUpi &&

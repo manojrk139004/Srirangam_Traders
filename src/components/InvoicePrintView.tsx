@@ -108,7 +108,16 @@ export default function InvoicePrintView({
           </div>
           {!isEmployeeMode && (
             <div>
-              <strong>Payment:</strong> {bill.paymentMode}
+              <strong>Payment:</strong>{' '}
+              {split
+                ? [
+                    splitCashDec?.gt(0) ? 'Cash' : '',
+                    splitUpiDec?.gt(0) ? 'UPI' : '',
+                    splitCreditDec?.gt(0) ? 'Credit / Balance' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' + ') || bill.paymentMode
+                : bill.paymentMode}
             </div>
           )}
         </div>

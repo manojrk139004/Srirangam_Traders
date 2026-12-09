@@ -350,11 +350,6 @@ export default function BillingTab({
     onResetBillDraft()
   }
 
-  const showSplitFields =
-    form.isSplitCustomized ||
-    header.paymentMode === 'Credit / Balance' ||
-    form.paymentCalc.creditPendingDec.gt(0)
-
   const printBill: SavedBill | null =
     popupBill ??
     confirmedBanner ??
@@ -775,139 +770,65 @@ export default function BillingTab({
                   }
                 />
               </div>
-              <div>
-                <label className="field-label" htmlFor="bill-payment">
-                  Payment Mode
-                </label>
-                <select
-                  id="bill-payment"
-                  value={
-                    form.isSplitCustomized
-                      ? form.paymentCalc.effectivePaymentMode
-                      : header.paymentMode
-                  }
-                  onChange={(e) => {
-                    form.applyQuickFill(e.target.value as PaymentMode)
-                  }}
-                >
-                  <option value="Cash">Cash</option>
-                  <option value="UPI">UPI</option>
-                  <option value="Credit / Balance">Credit / Balance</option>
-                </select>
-              </div>
             </div>
 
-            {/* Split Payment Quick-Fill & Simultaneous Cash + UPI + Credit */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                flexWrap: 'wrap',
-                marginTop: 12,
-              }}
-            >
-              <span
+            {/* Direct Cash Paid, UPI Paid & Credit Toggle */}
+            <div className="credit-split-box" style={{ marginTop: 14 }}>
+              <div
                 style={{
-                  fontSize: '0.78rem',
-                  fontWeight: 600,
-                  color: 'var(--ink-muted)',
+                  display: 'flex',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                  alignItems: 'flex-end',
+                  justifyContent: 'space-between',
                 }}
               >
-                Quick Payment:
-              </span>
-              <button
-                type="button"
-                className={`btn btn-xs ${
-                  !form.isSplitCustomized && header.paymentMode === 'Cash'
-                    ? 'btn-primary'
-                    : 'btn-light'
-                }`}
-                onClick={() => form.applyQuickFill('Cash')}
-              >
-                Full Cash
-              </button>
-              <button
-                type="button"
-                className={`btn btn-xs ${
-                  !form.isSplitCustomized && header.paymentMode === 'UPI'
-                    ? 'btn-primary'
-                    : 'btn-light'
-                }`}
-                onClick={() => form.applyQuickFill('UPI')}
-              >
-                Full UPI
-              </button>
-              <button
-                type="button"
-                className={`btn btn-xs ${
-                  !form.isSplitCustomized &&
-                  header.paymentMode === 'Credit / Balance'
-                    ? 'btn-primary'
-                    : 'btn-light'
-                }`}
-                onClick={() => form.applyQuickFill('Credit / Balance')}
-              >
-                Full Credit
-              </button>
-              <button
-                type="button"
-                className={`btn btn-xs ${
-                  form.isSplitCustomized ? 'btn-primary' : 'btn-light'
-                }`}
-                onClick={() => form.enableCustomSplit()}
-              >
-                Split (Cash + UPI + Credit)
-              </button>
-            </div>
-
-            {showSplitFields && (
-              <div className="credit-split-box" style={{ marginTop: 12 }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    gap: 12,
-                    flexWrap: 'wrap',
-                    alignItems: 'flex-end',
-                  }}
-                >
-                  <div>
+                <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', flex: '1 1 320px' }}>
+                  <div style={{ flex: '1 1 150px', maxWidth: 210 }}>
                     <label
                       className="field-label"
                       htmlFor="bill-split-cash"
                     >
-                      Cash Paid Now (₹)
+                      Cash Paid (₹)
                     </label>
-                    <div className="price-input-wrap" style={{ maxWidth: 190 }}>
+                    <div className="price-input-wrap">
                       <span className="price-prefix">₹</span>
                       <input
                         id="bill-split-cash"
                         type="text"
                         inputMode="decimal"
                         placeholder="0.00"
-                        value={form.splitCashInput}
+                        value={
+                          form.isSplitCustomized || form.isCreditToggleOn
+                            ? form.splitCashInput
+                            : form.profitEval.finalTotal.gt(0)
+                              ? form.profitEval.finalTotal.toFixed(2)
+                              : ''
+                        }
                         onChange={(e) => {
                           const clean = sanitizeDecimalInput(e.target.value)
                           if (clean === null) return
                           form.setIsSplitCustomized(true)
                           form.setSplitCashInput(clean)
                         }}
-                        onBlur={() =>
-                          form.setSplitCashInput((v) =>
-                            normalizeDecimalOnBlur(v),
-                          )
-                        }
+                        onBlur={() => {
+                          if (form.isSplitCustomized || form.isCreditToggleOn) {
+                            form.setSplitCashInput((v) =>
+                              normalizeDecimalOnBlur(v),
+                            )
+                          }
+                        }}
                       />
                     </div>
                   </div>
-                  <div>
+                  <div style={{ flex: '1 1 150px', maxWidth: 210 }}>
                     <label
                       className="field-label"
                       htmlFor="bill-split-upi"
                     >
-                      UPI Paid Now (₹)
+                      UPI Paid (₹)
                     </label>
-                    <div className="price-input-wrap" style={{ maxWidth: 190 }}>
+                    <div className="price-input-wrap">
                       <span className="price-prefix">₹</span>
                       <input
                         id="bill-split-upi"
@@ -918,6 +839,9 @@ export default function BillingTab({
                         onChange={(e) => {
                           const clean = sanitizeDecimalInput(e.target.value)
                           if (clean === null) return
+                          if (!form.isSplitCustomized && !form.isCreditToggleOn) {
+                            form.setSplitCashInput('')
+                          }
                           form.setIsSplitCustomized(true)
                           form.setSplitUpiInput(clean)
                         }}
@@ -931,88 +855,141 @@ export default function BillingTab({
                   </div>
                 </div>
 
-                {form.paymentCalc.payingNowExceedsTotal && (
-                  <div
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={form.isCreditToggleOn}
+                  onClick={form.toggleCreditMode}
+                  className={`btn ${form.isCreditToggleOn ? 'btn-primary' : 'btn-light'}`}
+                  style={{
+                    minHeight: 42,
+                    borderRadius: 12,
+                    gap: 8,
+                    background: form.isCreditToggleOn ? 'var(--amber-text)' : undefined,
+                    borderColor: form.isCreditToggleOn ? 'var(--amber-text)' : undefined,
+                    color: form.isCreditToggleOn ? '#FFFFFF' : undefined,
+                  }}
+                >
+                  <span>Credit / Balance</span>
+                  <span
+                    className="mono"
                     style={{
-                      fontSize: '0.8rem',
-                      color: form.recordExcessAsAdvance
-                        ? 'var(--emerald)'
-                        : 'var(--danger)',
-                      marginTop: 8,
-                      fontWeight: 600,
+                      fontSize: '0.72rem',
+                      padding: '2px 7px',
+                      borderRadius: 9999,
+                      background: form.isCreditToggleOn
+                        ? 'rgba(255,255,255,0.22)'
+                        : 'var(--surface-muted)',
                     }}
                   >
-                    <div>
-                      Cash + UPI exceeds bill total (
-                      {formatINRExactTwoDecimals(form.profitEval.finalTotal)}) by{' '}
-                      <strong className="mono">
+                    {form.isCreditToggleOn ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              </div>
+
+              {form.hasShortfallError && (
+                <div
+                  style={{
+                    fontSize: '0.8rem',
+                    color: 'var(--danger)',
+                    marginTop: 8,
+                    fontWeight: 600,
+                  }}
+                >
+                  Entered Cash + UPI is short by{' '}
+                  <strong className="mono">
+                    {formatINRExactTwoDecimals(form.paymentCalc.creditPendingDec)}
+                  </strong>
+                  . Enter full amount or turn <strong>Credit / Balance ON</strong>.
+                </div>
+              )}
+
+              {form.paymentCalc.payingNowExceedsTotal && (
+                <div
+                  style={{
+                    fontSize: '0.8rem',
+                    color: form.recordExcessAsAdvance
+                      ? 'var(--emerald)'
+                      : 'var(--danger)',
+                    marginTop: 8,
+                    fontWeight: 600,
+                  }}
+                >
+                  <div>
+                    Cash + UPI exceeds bill total (
+                    {formatINRExactTwoDecimals(form.profitEval.finalTotal)}) by{' '}
+                    <strong className="mono">
+                      {formatINRExactTwoDecimals(
+                        form.paymentCalc.excessAdvanceDec,
+                      )}
+                    </strong>
+                    .
+                  </div>
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      marginTop: 4,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={form.recordExcessAsAdvance}
+                      onChange={(e) =>
+                        form.setRecordExcessAsAdvance(e.target.checked)
+                      }
+                    />
+                    <span>
+                      Record excess (
+                      {formatINRExactTwoDecimals(
+                        form.paymentCalc.excessAdvanceDec,
+                      )}
+                      ) as Customer Advance
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {(form.paymentCalc.effectiveCashDec.gt(0) ||
+                form.paymentCalc.effectiveUpiDec.gt(0) ||
+                form.paymentCalc.creditPendingDec.gt(0)) && (
+                <div className="credit-split-metrics">
+                  {form.paymentCalc.effectiveCashDec.gt(0) && (
+                    <div className="credit-split-stat">
+                      <span>Cash Paid</span>
+                      <strong className="mono" style={{ color: 'var(--emerald)' }}>
                         {formatINRExactTwoDecimals(
-                          form.paymentCalc.excessAdvanceDec,
+                          form.paymentCalc.effectiveCashDec,
                         )}
                       </strong>
-                      .
                     </div>
-                    <label
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        marginTop: 4,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={form.recordExcessAsAdvance}
-                        onChange={(e) =>
-                          form.setRecordExcessAsAdvance(e.target.checked)
-                        }
-                      />
-                      <span>
-                        Record excess (
+                  )}
+                  {form.paymentCalc.effectiveUpiDec.gt(0) && (
+                    <div className="credit-split-stat">
+                      <span>UPI Paid</span>
+                      <strong className="mono" style={{ color: 'var(--emerald)' }}>
                         {formatINRExactTwoDecimals(
-                          form.paymentCalc.excessAdvanceDec,
+                          form.paymentCalc.effectiveUpiDec,
                         )}
-                        ) as Customer Advance
-                      </span>
-                    </label>
-                  </div>
-                )}
-
-                <div className="credit-split-metrics">
-                  <div className="credit-split-stat">
-                    <span>Cash Paid</span>
-                    <strong className="mono" style={{ color: 'var(--emerald)' }}>
-                      {formatINRExactTwoDecimals(
-                        form.paymentCalc.effectiveCashDec,
-                      )}
-                    </strong>
-                  </div>
-                  <div className="credit-split-stat">
-                    <span>UPI Paid</span>
-                    <strong className="mono" style={{ color: 'var(--emerald)' }}>
-                      {formatINRExactTwoDecimals(
-                        form.paymentCalc.effectiveUpiDec,
-                      )}
-                    </strong>
-                  </div>
-                  <div className="credit-split-stat">
-                    <span>Pending Balance (Credit)</span>
-                    <strong
-                      className="mono"
-                      style={{
-                        color: form.paymentCalc.creditPendingDec.gt(0)
-                          ? 'var(--danger)'
-                          : 'var(--emerald)',
-                      }}
-                    >
-                      {formatINRExactTwoDecimals(
-                        form.paymentCalc.creditPendingDec,
-                      )}
-                    </strong>
-                  </div>
+                      </strong>
+                    </div>
+                  )}
+                  {form.paymentCalc.creditPendingDec.gt(0) && (
+                    <div className="credit-split-stat">
+                      <span>Pending Balance (Credit)</span>
+                      <strong className="mono" style={{ color: 'var(--danger)' }}>
+                        {formatINRExactTwoDecimals(
+                          form.paymentCalc.creditPendingDec,
+                        )}
+                      </strong>
+                    </div>
+                  )}
                 </div>
+              )}
 
+              {form.isCreditBill && (
                 <div className="credit-split-hint">
                   {form.profitEval.costedItemCount > 0 ? (
                     <>
@@ -1041,8 +1018,8 @@ export default function BillingTab({
                     '7-day reminder tracks pending balance automatically per customer.'
                   )}
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </section>
 

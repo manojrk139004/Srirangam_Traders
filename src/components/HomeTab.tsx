@@ -455,7 +455,18 @@ export default function HomeTab({
                             </span>
                           ) : (
                             <span className="home-kpi-badge emerald">
-                              Paid ({b.paymentMode === 'Credit / Balance' ? 'Settled' : b.paymentMode})
+                              Paid (
+                              {b.paymentMode === 'Credit / Balance'
+                                ? 'Settled'
+                                : b.paymentSplit
+                                  ? [
+                                      Number(b.paymentSplit.cashPaid || 0) > 0 ? 'Cash' : '',
+                                      Number(b.paymentSplit.upiPaid || 0) > 0 ? 'UPI' : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' + ') || b.paymentMode
+                                  : b.paymentMode}
+                              )
                             </span>
                           )}
                         </td>

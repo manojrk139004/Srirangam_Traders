@@ -95,6 +95,7 @@ export function useBillingForm({
   const [splitCashInput, setSplitCashInput] = useState('')
   const [splitUpiInput, setSplitUpiInput] = useState('')
   const [isSplitCustomized, setIsSplitCustomized] = useState(false)
+  const [isCreditToggleOn, setIsCreditToggleOn] = useState(false)
   const [isFreeSampleOrWarranty, setIsFreeSampleOrWarranty] = useState(false)
   const [nonStockLineIds, setNonStockLineIds] = useState<Record<string, boolean>>({})
   const [recordExcessAsAdvance, setRecordExcessAsAdvance] = useState(false)
@@ -104,6 +105,7 @@ export function useBillingForm({
     setSplitCashInput('')
     setSplitUpiInput('')
     setIsSplitCustomized(false)
+    setIsCreditToggleOn(false)
     setIsFreeSampleOrWarranty(false)
     setNonStockLineIds({})
     setRecordExcessAsAdvance(false)
@@ -131,6 +133,7 @@ export function useBillingForm({
         setSplitUpiInput('')
       }
       setIsSplitCustomized(false)
+      setIsCreditToggleOn(editingDraft.paymentMode === 'Credit / Balance')
       setIsFreeSampleOrWarranty(Boolean(editingDraft.freeSampleWarranty))
       setNonStockLineIds({})
       setRecordExcessAsAdvance(false)
@@ -185,10 +188,10 @@ export function useBillingForm({
     let rawCashDec: Decimal
     let rawUpiDec: Decimal
 
-    if (!isSplitCustomized && header.paymentMode === 'Cash') {
+    if (!isSplitCustomized && !isCreditToggleOn && header.paymentMode === 'Cash') {
       rawCashDec = finalTotal
       rawUpiDec = new Decimal(0)
-    } else if (!isSplitCustomized && header.paymentMode === 'UPI') {
+    } else if (!isSplitCustomized && !isCreditToggleOn && header.paymentMode === 'UPI') {
       rawCashDec = new Decimal(0)
       rawUpiDec = finalTotal
     } else {
@@ -253,6 +256,7 @@ export function useBillingForm({
   }, [
     profitEval.finalTotal,
     isSplitCustomized,
+    isCreditToggleOn,
     header.paymentMode,
     splitCashInput,
     splitUpiInput,
@@ -313,6 +317,11 @@ export function useBillingForm({
   const hasUpwardOverrideError =
     profitEval.hasOverride &&
     profitEval.finalTotal.gt(profitEval.calculatedSubtotal)
+  const hasShortfallError =
+    !isCreditToggleOn &&
+    !isFreeSampleOrWarranty &&
+    profitEval.finalTotal.gt(0) &&
+    paymentCalc.effectivePaidNowDec.plus('0.01').lt(profitEval.finalTotal)
   const hasStockError = stockIssues.length > 0
 
   const canConfirmBase =
@@ -322,8 +331,24 @@ export function useBillingForm({
     hasValidTotal &&
     !hasUnlinkedLines &&
     !hasBlockedOverpayment &&
+    !hasShortfallError &&
     !hasStockError &&
     !hasUpwardOverrideError
+
+  function toggleCreditMode() {
+    const next = !isCreditToggleOn
+    setIsCreditToggleOn(next)
+    setRecordExcessAsAdvance(false)
+    if (next) {
+      setIsSplitCustomized(true)
+      onChangeHeader({ ...header, paymentMode: 'Credit / Balance' })
+    } else {
+      if (!splitCashInput.trim() && !splitUpiInput.trim()) {
+        setIsSplitCustomized(false)
+      }
+      onChangeHeader({ ...header, paymentMode: 'Cash' })
+    }
+  }
 
   function applyQuickFill(mode: PaymentMode) {
     setIsSplitCustomized(false)
@@ -524,6 +549,9 @@ export function useBillingForm({
     setSplitUpiInput,
     isSplitCustomized,
     setIsSplitCustomized,
+    isCreditToggleOn,
+    toggleCreditMode,
+    hasShortfallError,
     isFreeSampleOrWarranty,
     setIsFreeSampleOrWarranty,
     nonStockLineIds,
