@@ -34,7 +34,7 @@ export interface SizeBillingConfig {
  * like 16x16 inch (80/9 sq.ft. per box) never suffer floating-point drift.
  */
 function normalizeNumericString(value: string | number): string | null {
-  let raw = String(value).trim()
+  let raw = String(value).replace(/,/g, '').trim()
   if (!raw) return null
   if (raw.startsWith('.')) raw = `0${raw}`
   if (raw.endsWith('.')) raw = raw.slice(0, -1)
@@ -256,14 +256,22 @@ export interface EstimateSummary {
   grandTotalAmount: Decimal
 }
 
-export function parseNonNegativeDecimal(input: string): Decimal {
+export function tryParseNonNegativeDecimal(
+  input: string | number | undefined | null,
+): Decimal | null {
+  if (input === undefined || input === null) return null
   const normalized = normalizeNumericString(input)
-  if (!normalized) return new Decimal(0)
+  if (!normalized) return null
   try {
-    return new Decimal(normalized)
+    const dec = new Decimal(normalized)
+    return dec.isFinite() && dec.gte(0) ? dec : null
   } catch {
-    return new Decimal(0)
+    return null
   }
+}
+
+export function parseNonNegativeDecimal(input: string): Decimal {
+  return tryParseNonNegativeDecimal(input) ?? new Decimal(0)
 }
 
 export function calculateEstimate(

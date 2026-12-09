@@ -108,6 +108,7 @@ export interface PeriodMetrics {
   pendingCreditProfit: Decimal
   trackedNetProfit: Decimal
   costedRevenue: Decimal
+  uncostedRevenue: Decimal
   trackedNetProfitPct: number | null
   profitTrackedBills: number
 }
@@ -298,6 +299,7 @@ export interface BillAnalyticsReport {
   yearReturnsRefunded: Decimal
   yearTrackedNetProfit: Decimal
   yearCostedRevenue: Decimal
+  yearUncostedRevenue: Decimal
   yearTrackedNetProfitPct: number | null
   yearProfitTrackedBills: number
   monthlyTrendInYear: MonthlyTrendPoint[]
@@ -430,9 +432,9 @@ export function computeCreditLedger(
   >()
 
   for (const bill of bills) {
-    if (bill.paymentMode !== 'Credit / Balance') continue
-    creditBillCount += 1
     const st = getBillCreditStatus(bill)
+    if (!st.isCreditBill) continue
+    creditBillCount += 1
     totalCreditsGiven = totalCreditsGiven.plus(st.creditGiven)
     totalCreditRecovered = totalCreditRecovered.plus(st.laterPaid)
     totalCreditPending = totalCreditPending.plus(st.pending)
@@ -590,6 +592,7 @@ function summarizePeriod(
   let pendingCreditProfit = new Decimal(0)
   let trackedNetProfit = new Decimal(0)
   let costedRevenue = new Decimal(0)
+  let uncostedRevenue = new Decimal(0)
   let profitTrackedBills = 0
 
   for (const b of allBills) {
@@ -597,13 +600,18 @@ function summarizePeriod(
     const net = parseSignedDecimal(b.netProfit)
     const cost = parseSignedDecimal(b.totalFactoryCost)
     const hasProfit = net !== null && cost !== null && cost.gt(0)
-    const costedTotal = hasProfit ? cost.plus(net) : new Decimal(0)
+    const costedTotal = hasProfit
+      ? Decimal.max(0, cost.plus(net))
+      : new Decimal(0)
 
     const billInPeriod = inPeriod(b.date)
     if (billInPeriod) {
       billedSales = billedSales.plus(grandTotal)
       billedBoxes += b.totalBoxes || 0
       billCount += 1
+      uncostedRevenue = uncostedRevenue.plus(
+        Decimal.max(0, grandTotal.minus(costedTotal)),
+      )
       if (hasProfit) {
         earnedNetProfit = earnedNetProfit.plus(net!)
       }
@@ -742,6 +750,7 @@ function summarizePeriod(
     pendingCreditProfit,
     trackedNetProfit,
     costedRevenue,
+    uncostedRevenue,
     trackedNetProfitPct,
     profitTrackedBills,
   }
@@ -1588,11 +1597,11 @@ export function computeBillAnalytics(
   let totalOutstandingLockedMargin = new Decimal(0)
   let outstandingLockedMarginBillCount = 0
   for (const b of bills) {
-    if (b.paymentMode !== 'Credit / Balance') continue
+    const creditSt = getBillCreditStatus(b)
+    if (!creditSt.isCreditBill) continue
     const net = parseSignedDecimal(b.netProfit)
     const cost = parseSignedDecimal(b.totalFactoryCost)
     if (net === null || cost === null || cost.lte(0) || net.lte(0)) continue
-    const creditSt = getBillCreditStatus(b)
     const realized = Decimal.min(net, creditSt.totalPaid)
     const locked = Decimal.max(0, net.minus(realized))
     if (locked.gt(0)) {
@@ -1627,6 +1636,7 @@ export function computeBillAnalytics(
     yearReturnsRefunded: yearSummary.returnsRefunded,
     yearTrackedNetProfit: yearSummary.trackedNetProfit,
     yearCostedRevenue: yearSummary.costedRevenue,
+    yearUncostedRevenue: yearSummary.uncostedRevenue,
     yearTrackedNetProfitPct: yearSummary.trackedNetProfitPct,
     yearProfitTrackedBills: yearSummary.profitTrackedBills,
     monthlyTrendInYear,

@@ -145,6 +145,7 @@ export interface StockAdjustment {
   damagedBoxes: number
   reason: StockAdjustmentReason
   factoryCostLoss: string
+  costPendingOwnerReview?: boolean
   createdAt: string
   createdByUid: string
 }
@@ -330,6 +331,7 @@ export interface SavedBill {
   newItemsTotal?: string
   netPayable?: string
   linkedAdvanceId?: string
+  excessAdvanceAmount?: string
   smsSent?: boolean
   smsStatus?: 'pending' | 'sent' | 'skipped_no_phone'
   smsSentAt?: string | null
@@ -728,6 +730,54 @@ function normalizeSavedBill(raw: unknown): SavedBill | null {
         .filter((r): r is BillReturnEntry => r !== null)
     : undefined
 
+  const billType: SavedBill['billType'] =
+    b.billType === 'standard' ||
+    b.billType === 'exchange' ||
+    b.billType === 'advance_converted'
+      ? b.billType
+      : undefined
+
+  let paymentSplit: PaymentSplit | undefined
+  if (b.paymentSplit && typeof b.paymentSplit === 'object') {
+    const ps = b.paymentSplit as Record<string, unknown>
+    paymentSplit = {
+      cashPaid: toNumericString(ps.cashPaid) ?? '0.00',
+      upiPaid: toNumericString(ps.upiPaid) ?? '0.00',
+      creditBalance: toNumericString(ps.creditBalance) ?? '0.00',
+    }
+  }
+
+  const returnedItems: ReturnedExchangeItem[] | undefined = Array.isArray(
+    b.returnedItems,
+  )
+    ? b.returnedItems
+        .filter(
+          (it): it is Record<string, unknown> =>
+            Boolean(it && typeof it === 'object'),
+        )
+        .map((it) => ({
+          id: isNonEmptyString(it.id) ? it.id : undefined,
+          inventoryItemId:
+            typeof it.inventoryItemId === 'string' ? it.inventoryItemId : null,
+          tileDesignName:
+            typeof it.tileDesignName === 'string' ? it.tileDesignName : 'Tile',
+          tileSize: typeof it.tileSize === 'string' ? it.tileSize : '-',
+          boxesReturned: Math.max(
+            0,
+            Math.floor(Number(it.boxesReturned) || 0),
+          ),
+          ratePerBox: toNumericString(it.ratePerBox) ?? '0.00',
+          lineTotal: toNumericString(it.lineTotal) ?? '0.00',
+        }))
+    : undefined
+
+  const smsStatus: SavedBill['smsStatus'] =
+    b.smsStatus === 'pending' ||
+    b.smsStatus === 'sent' ||
+    b.smsStatus === 'skipped_no_phone'
+      ? b.smsStatus
+      : undefined
+
   return {
     id: b.id,
     invoiceNumber:
@@ -740,6 +790,47 @@ function normalizeSavedBill(raw: unknown): SavedBill | null {
     customerPhone: typeof b.customerPhone === 'string' ? b.customerPhone : '',
     villageSite: typeof b.villageSite === 'string' ? b.villageSite : '',
     paymentMode: mode,
+    ...(billType ? { billType } : {}),
+    ...(paymentSplit ? { paymentSplit } : {}),
+    ...(isNonEmptyString(b.customerId) ? { customerId: b.customerId } : {}),
+    ...(returnedItems ? { returnedItems } : {}),
+    ...(typeof b.returnCreditTotal === 'string'
+      ? { returnCreditTotal: b.returnCreditTotal }
+      : toNumericString(b.returnCreditTotal) !== null
+        ? { returnCreditTotal: toNumericString(b.returnCreditTotal)! }
+        : {}),
+    ...(typeof b.newItemsTotal === 'string'
+      ? { newItemsTotal: b.newItemsTotal }
+      : toNumericString(b.newItemsTotal) !== null
+        ? { newItemsTotal: toNumericString(b.newItemsTotal)! }
+        : {}),
+    ...(typeof b.netPayable === 'string'
+      ? { netPayable: b.netPayable }
+      : toNumericString(b.netPayable) !== null
+        ? { netPayable: toNumericString(b.netPayable)! }
+        : {}),
+    ...(isNonEmptyString(b.linkedAdvanceId)
+      ? { linkedAdvanceId: b.linkedAdvanceId }
+      : {}),
+    ...(typeof b.excessAdvanceAmount === 'string'
+      ? { excessAdvanceAmount: b.excessAdvanceAmount }
+      : toNumericString(b.excessAdvanceAmount) !== null
+        ? { excessAdvanceAmount: toNumericString(b.excessAdvanceAmount)! }
+        : {}),
+    ...(typeof b.smsSent === 'boolean' ? { smsSent: b.smsSent } : {}),
+    ...(smsStatus ? { smsStatus } : {}),
+    ...(b.smsSentAt === null || typeof b.smsSentAt === 'string'
+      ? { smsSentAt: b.smsSentAt }
+      : {}),
+    ...(typeof b.smsSkippedReason === 'string'
+      ? { smsSkippedReason: b.smsSkippedReason }
+      : {}),
+    ...(typeof b.smsTextPreview === 'string'
+      ? { smsTextPreview: b.smsTextPreview }
+      : {}),
+    ...(isNonEmptyString(b.createdByUid)
+      ? { createdByUid: b.createdByUid }
+      : {}),
     items,
     totalBoxes: Math.max(
       0,
@@ -1720,6 +1811,7 @@ export interface BillProfitEvaluation {
   totalFactoryCost: Decimal
   totalNetProfit: Decimal
   billNetProfitPct: Decimal | null
+  overallMarginPct?: Decimal | null
   isBillLoss: boolean
   isBillBelowThreshold: boolean
   minSafeFinalTotal: Decimal | null
@@ -1736,14 +1828,20 @@ export function evaluateBillProfit(
   const { grandTotal: calculatedSubtotal, lineTotals } =
     calculateBillTotals(lineItems)
 
-  const trimmedOverride = overrideFinalTotalStr.trim()
+  const trimmedOverride = overrideFinalTotalStr.replace(/,/g, '').trim()
   const hasOverride =
     trimmedOverride !== '' &&
     /^(\d+(\.\d*)?|\.\d+)$/.test(trimmedOverride)
-  const finalTotal = hasOverride
+  const parsedOverride = hasOverride
     ? parseNonNegativeDecimal(trimmedOverride)
     : calculatedSubtotal
-  const bargainDiscount = calculatedSubtotal.minus(finalTotal)
+  const finalTotal =
+    hasOverride && calculatedSubtotal.gt(0)
+      ? Decimal.min(parsedOverride, calculatedSubtotal)
+      : hasOverride
+        ? parsedOverride
+        : calculatedSubtotal
+  const bargainDiscount = Decimal.max(0, calculatedSubtotal.minus(finalTotal))
 
   const discountRatio =
     hasOverride && calculatedSubtotal.gt(0)
@@ -1829,6 +1927,12 @@ export function evaluateBillProfit(
       : costedItemCount > 0 && totalFactoryCost.gt(0) && finalTotal.eq(0)
         ? new Decimal(-100)
         : null
+  const overallMarginPct =
+    costedItemCount > 0 && finalTotal.gt(0)
+      ? totalNetProfit.div(finalTotal).times(100)
+      : costedItemCount > 0 && totalFactoryCost.gt(0) && finalTotal.eq(0)
+        ? new Decimal(-100)
+        : null
 
   const isBillLoss = costedItemCount > 0 && totalNetProfit.lt(0)
   const isBillBelowThreshold =
@@ -1862,6 +1966,7 @@ export function evaluateBillProfit(
     totalFactoryCost,
     totalNetProfit,
     billNetProfitPct,
+    overallMarginPct,
     isBillLoss,
     isBillBelowThreshold,
     minSafeFinalTotal,
@@ -1888,7 +1993,12 @@ export function normalizeCreditPersonKey(
   const nameKey =
     customerName.trim().toLowerCase().replace(/\s+/g, ' ') ||
     'walk-in customer'
-  const phoneDigits = customerPhone.replace(/\D/g, '')
+  let phoneDigits = customerPhone.replace(/\D/g, '')
+  if (phoneDigits.length === 12 && phoneDigits.startsWith('91')) {
+    phoneDigits = phoneDigits.slice(2)
+  } else if (phoneDigits.length === 11 && phoneDigits.startsWith('0')) {
+    phoneDigits = phoneDigits.slice(1)
+  }
   return phoneDigits ? `${nameKey}|${phoneDigits}` : nameKey
 }
 
@@ -1972,10 +2082,10 @@ export function applyCustomerCreditPayment(
 
   const matchingOpen = bills
     .filter((b) => {
-      if (b.paymentMode !== 'Credit / Balance') return false
       if (normalizeCreditPersonKey(b.customerName, b.customerPhone) !== personKey)
         return false
-      return getBillCreditStatus(b).pending.gt(0)
+      const st = getBillCreditStatus(b)
+      return st.isCreditBill && st.pending.gt(0)
     })
     .sort(
       (a, b) =>
@@ -2024,10 +2134,10 @@ export function markCustomerCreditReminded(
   reminderDate: string,
 ): SavedBill[] {
   return bills.map((b) => {
-    if (b.paymentMode !== 'Credit / Balance') return b
     if (normalizeCreditPersonKey(b.customerName, b.customerPhone) !== personKey)
       return b
-    if (getBillCreditStatus(b).pending.lte(0)) return b
+    const st = getBillCreditStatus(b)
+    if (!st.isCreditBill || st.pending.lte(0)) return b
     return {
       ...b,
       lastReminderDate: reminderDate,
@@ -2197,51 +2307,116 @@ export function validateFullShopBackupDetailed(data: unknown): {
       ? rawSerial
       : validBills.length + 1
 
-  const tiers = Array.isArray(rec.profitTiers)
-    ? (rec.profitTiers as ProfitThresholdTier[]).filter(
-        (t) =>
-          t &&
-          typeof t.id === 'string' &&
-          Number.isFinite(Number(t.minBillAmount)) &&
-          Number.isFinite(Number(t.minProfitPct)),
-      )
-    : createDefaultProfitTiers()
+  const tiers: ProfitThresholdTier[] = []
+  if (Array.isArray(rec.profitTiers)) {
+    for (const rawTier of rec.profitTiers) {
+      const t = rawTier as ProfitThresholdTier | null | undefined
+      if (
+        t &&
+        typeof t === 'object' &&
+        typeof t.id === 'string' &&
+        Number.isFinite(Number(t.minBillAmount)) &&
+        Number.isFinite(Number(t.minProfitPct))
+      ) {
+        tiers.push(t)
+      } else {
+        quarantine.push({
+          id: generateId('quar'),
+          collection: 'profitTiers',
+          reason: 'Malformed profitTier in backup',
+          raw: rawTier,
+          quarantinedAt: new Date().toISOString(),
+        })
+      }
+    }
+  } else {
+    tiers.push(...createDefaultProfitTiers())
+  }
 
-  const tileReturns = Array.isArray(rec.tileReturns)
-    ? rec.tileReturns
-        .map((r) => normalizeTileReturn(r))
-        .filter((r): r is TileReturnRecord => r !== null)
-    : []
+  const tileReturns: TileReturnRecord[] = []
+  if (Array.isArray(rec.tileReturns)) {
+    for (const rawRet of rec.tileReturns) {
+      const normalized = normalizeTileReturn(rawRet)
+      if (normalized) {
+        tileReturns.push(normalized)
+      } else {
+        quarantine.push({
+          id: generateId('quar'),
+          collection: 'tileReturns',
+          reason: 'Malformed tileReturn in backup',
+          raw: rawRet,
+          quarantinedAt: new Date().toISOString(),
+        })
+      }
+    }
+  }
   if (hasDuplicateIds(tileReturns)) {
     errors.push('Duplicate tileReturn IDs detected')
     return { backup: null, quarantine, errors }
   }
 
-  const employees = Array.isArray(rec.employees)
-    ? rec.employees
-        .map((e) => normalizeEmployee(e))
-        .filter((e): e is EmployeeProfile => e !== null)
-    : []
+  const employees: EmployeeProfile[] = []
+  if (Array.isArray(rec.employees)) {
+    for (const rawEmp of rec.employees) {
+      const normalized = normalizeEmployee(rawEmp)
+      if (normalized) {
+        employees.push(normalized)
+      } else {
+        quarantine.push({
+          id: generateId('quar'),
+          collection: 'employees',
+          reason: 'Malformed employee in backup',
+          raw: rawEmp,
+          quarantinedAt: new Date().toISOString(),
+        })
+      }
+    }
+  }
   if (hasDuplicateIds(employees)) {
     errors.push('Duplicate employee IDs detected')
     return { backup: null, quarantine, errors }
   }
 
-  const expenses = Array.isArray(rec.expenses)
-    ? rec.expenses
-        .map((ex) => normalizeExpense(ex))
-        .filter((ex): ex is ExpenseEntry => ex !== null)
-    : []
+  const expenses: ExpenseEntry[] = []
+  if (Array.isArray(rec.expenses)) {
+    for (const rawExp of rec.expenses) {
+      const normalized = normalizeExpense(rawExp)
+      if (normalized) {
+        expenses.push(normalized)
+      } else {
+        quarantine.push({
+          id: generateId('quar'),
+          collection: 'expenses',
+          reason: 'Malformed expense in backup',
+          raw: rawExp,
+          quarantinedAt: new Date().toISOString(),
+        })
+      }
+    }
+  }
   if (hasDuplicateIds(expenses)) {
     errors.push('Duplicate expense IDs detected')
     return { backup: null, quarantine, errors }
   }
 
-  const customers = Array.isArray(rec.customers)
-    ? rec.customers
-        .map((c) => normalizeCustomerRecord(c))
-        .filter((c): c is CustomerRecord => c !== null)
-    : undefined
+  let customers: CustomerRecord[] | undefined = undefined
+  if (Array.isArray(rec.customers)) {
+    customers = []
+    for (const rawCust of rec.customers) {
+      const normalized = normalizeCustomerRecord(rawCust)
+      if (normalized) {
+        customers.push(normalized)
+      } else {
+        quarantine.push({
+          id: generateId('quar'),
+          collection: 'customers',
+          reason: 'Malformed customer in backup',
+          raw: rawCust,
+          quarantinedAt: new Date().toISOString(),
+        })
+      }
+    }
+  }
   if (customers && hasDuplicateIds(customers)) {
     errors.push('Duplicate customer IDs detected')
     return { backup: null, quarantine, errors }
@@ -2780,9 +2955,13 @@ export function applyBillBoxReturn(
     }
     const keptQty = Math.max(0, it.boxes - retQty)
     const rateDec = parseNonNegativeDecimal(it.ratePerBox)
+    const soldBoxes = it.soldBoxes ?? it.boxes
+    const returnedBoxes = (it.returnedBoxes ?? 0) + retQty
     return {
       ...it,
       boxes: keptQty,
+      soldBoxes,
+      returnedBoxes,
       lineTotal: rateDec.times(keptQty).toFixed(2),
     }
   })
@@ -2837,13 +3016,26 @@ export function applyBillBoxReturn(
   // Adjust initial / ledger payments if credit bill's new grandTotal dropped below paid total
   let amountPaidInitial = bill.amountPaidInitial
   let creditPayments = bill.creditPayments
-  if (bill.paymentMode === 'Credit / Balance') {
-    const st = getBillCreditStatus(bill)
+  let paymentSplit = bill.paymentSplit
+  const st = getBillCreditStatus(bill)
+  if (st.isCreditBill) {
     if (st.totalPaid.gt(preview.newGrandTotal)) {
       let allowedPaid = preview.newGrandTotal
       const adjInit = Decimal.min(st.initialPaid, allowedPaid)
       amountPaidInitial = adjInit.toFixed(2)
       allowedPaid = allowedPaid.minus(adjInit)
+
+      if (bill.paymentSplit) {
+        const cashDec = parseNonNegativeDecimal(bill.paymentSplit.cashPaid)
+        const upiDec = parseNonNegativeDecimal(bill.paymentSplit.upiPaid)
+        const keptCash = Decimal.min(cashDec, adjInit)
+        const keptUpi = Decimal.min(upiDec, adjInit.minus(keptCash))
+        paymentSplit = {
+          cashPaid: keptCash.toFixed(2),
+          upiPaid: keptUpi.toFixed(2),
+          creditBalance: '0.00',
+        }
+      }
 
       if (bill.creditPayments) {
         creditPayments = bill.creditPayments.map((cp) => {
@@ -2853,9 +3045,25 @@ export function applyBillBoxReturn(
           return { ...cp, amount: kept.toFixed(2) }
         })
       }
+    } else if (bill.paymentSplit) {
+      paymentSplit = {
+        ...bill.paymentSplit,
+        creditBalance: preview.newPendingCredit.toFixed(2),
+      }
     }
   } else {
     amountPaidInitial = preview.newGrandTotal.toFixed(2)
+    if (bill.paymentSplit) {
+      const cashDec = parseNonNegativeDecimal(bill.paymentSplit.cashPaid)
+      const upiDec = parseNonNegativeDecimal(bill.paymentSplit.upiPaid)
+      const keptCash = Decimal.min(cashDec, preview.newGrandTotal)
+      const keptUpi = Decimal.min(upiDec, preview.newGrandTotal.minus(keptCash))
+      paymentSplit = {
+        cashPaid: keptCash.toFixed(2),
+        upiPaid: keptUpi.toFixed(2),
+        creditBalance: '0.00',
+      }
+    }
   }
 
   const returnLog: BillReturnEntry = {
@@ -2875,6 +3083,7 @@ export function applyBillBoxReturn(
     discountAmount: preview.newDiscountAmount.toFixed(2),
     grandTotal: preview.newGrandTotal.toFixed(2),
     amountPaidInitial,
+    ...(paymentSplit ? { paymentSplit } : {}),
     creditPayments,
     totalFactoryCost,
     netProfit,

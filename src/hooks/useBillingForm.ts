@@ -33,7 +33,9 @@ export interface BillingHeader {
 
 export function sanitizeDecimalInput(value: string): string | null {
   if (value === '') return ''
-  if (/^\d*\.?\d*$/.test(value)) return value
+  const stripped = value.replace(/,/g, '').trim()
+  if (stripped === '') return ''
+  if (/^\d*\.?\d*$/.test(stripped)) return stripped
   return null
 }
 
@@ -115,7 +117,11 @@ export function useBillingForm({
 
   useEffect(() => {
     if (editingDraft) {
-      setOverrideFinalTotal(editingDraft.bargainTotal || '')
+      setOverrideFinalTotal(
+        editingDraft.bargainTotal
+          ? (sanitizeDecimalInput(editingDraft.bargainTotal) ?? '')
+          : '',
+      )
       const initialPaid = editingDraft.amountPaidInitial || ''
       if (editingDraft.paymentMode === 'UPI') {
         setSplitCashInput('')
@@ -157,9 +163,20 @@ export function useBillingForm({
     [lineItems],
   )
 
+  const cleanOverrideFinalTotal = useMemo(
+    () => overrideFinalTotal.replace(/,/g, '').trim(),
+    [overrideFinalTotal],
+  )
+
   const profitEval = useMemo(
-    () => evaluateBillProfit(lineItems, inventory, profitTiers, overrideFinalTotal),
-    [lineItems, inventory, profitTiers, overrideFinalTotal],
+    () =>
+      evaluateBillProfit(
+        lineItems,
+        inventory,
+        profitTiers,
+        cleanOverrideFinalTotal,
+      ),
+    [lineItems, inventory, profitTiers, cleanOverrideFinalTotal],
   )
 
   // Split payment calculations using Decimal (precision 30, ROUND_HALF_UP)
@@ -293,6 +310,9 @@ export function useBillingForm({
   const hasValidTotal = profitEval.finalTotal.gt(0) || isFreeSampleOrWarranty
   const hasBlockedOverpayment =
     paymentCalc.payingNowExceedsTotal && !recordExcessAsAdvance
+  const hasUpwardOverrideError =
+    profitEval.hasOverride &&
+    profitEval.finalTotal.gt(profitEval.calculatedSubtotal)
   const hasStockError = stockIssues.length > 0
 
   const canConfirmBase =
@@ -302,7 +322,8 @@ export function useBillingForm({
     hasValidTotal &&
     !hasUnlinkedLines &&
     !hasBlockedOverpayment &&
-    !hasStockError
+    !hasStockError &&
+    !hasUpwardOverrideError
 
   function applyQuickFill(mode: PaymentMode) {
     setIsSplitCustomized(false)
@@ -436,6 +457,12 @@ export function useBillingForm({
 
   function buildBillSnapshot(): SavedBill {
     const invMap = new Map(inventory.map((i) => [i.id, i]))
+    const excessAdvanceAmount =
+      recordExcessAsAdvance &&
+      paymentCalc.payingNowExceedsTotal &&
+      paymentCalc.excessAdvanceDec.gt(0)
+        ? paymentCalc.excessAdvanceDec.toFixed(2)
+        : undefined
     return {
       id: `bill-${Date.now()}`,
       invoiceNumber: formatAutoInvoiceNumber(header.date, nextInvoiceSerial),
@@ -483,6 +510,7 @@ export function useBillingForm({
         profitEval.billNetProfitPct !== null
           ? profitEval.billNetProfitPct.toFixed(2)
           : undefined,
+      ...(excessAdvanceAmount !== undefined ? { excessAdvanceAmount } : {}),
       createdAt: new Date().toISOString(),
     }
   }
@@ -518,6 +546,7 @@ export function useBillingForm({
     hasUnlinkedLines,
     hasValidTotal,
     hasBlockedOverpayment,
+    hasUpwardOverrideError,
     hasStockError,
     canConfirmBase,
     applyQuickFill,

@@ -211,6 +211,8 @@ export default function App() {
     setInventory,
     savedBills,
     setSavedBills,
+    olderBills,
+    setOlderBills,
     hasMoreBills,
     loadingOlderBills,
     loadOlderBills,
@@ -533,7 +535,23 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  function ensureOnlineForCloudTx(): boolean {
+    if (
+      isFirebaseConfigured &&
+      typeof navigator !== 'undefined' &&
+      !navigator.onLine
+    ) {
+      showBackupMsg(
+        'err',
+        'Offline mode: reconnect to internet to confirm transactions and lock stock',
+      )
+      return false
+    }
+    return true
+  }
+
   function handleConfirmBill(bill: SavedBill) {
+    if (!ensureOnlineForCloudTx()) return
     const prevInventory = inventory
     const prevSerial = nextInvoiceSerial
     setInventory((prev) => deductInventoryStock(prev, billItems))
@@ -543,7 +561,10 @@ export default function App() {
     setEstimatorData(null)
     setEditingDraft(null)
     if (isFirebaseConfigured) {
-      void confirmBillTransaction({ bill }).catch((err) => {
+      void confirmBillTransaction({
+        bill,
+        excessAdvanceAmount: bill.excessAdvanceAmount,
+      }).catch((err) => {
         setInventory(prevInventory)
         setSavedBills((prev) => prev.filter((b) => b.id !== bill.id))
         setNextInvoiceSerial(prevSerial)
@@ -556,19 +577,27 @@ export default function App() {
   }
 
   function executeDeleteSavedBill(billId: string, restoreStock: boolean) {
+    if (!ensureOnlineForCloudTx()) return
     const target = savedBills.find((b) => b.id === billId)
+    const prevInventory = inventory
+    const prevBills = savedBills
+    const prevOlderBills = olderBills
     if (restoreStock && target) {
       setInventory((prev) => restoreInventoryFromBill(prev, target))
     }
     setSavedBills((prev) => prev.filter((b) => b.id !== billId))
+    setOlderBills((prev) => prev.filter((b) => b.id !== billId))
     if (isFirebaseConfigured) {
       const deletePromise = restoreStock
         ? deleteBillTransaction(billId, user?.uid ?? 'owner')
         : deleteBillFromFirestore(billId, restoreStock, target)
       void deletePromise.catch((err) => {
+        setInventory(prevInventory)
+        setSavedBills(prevBills)
+        setOlderBills(prevOlderBills)
         showBackupMsg(
           'err',
-          `Failed to delete bill in cloud: ${err instanceof Error ? err.message : String(err)}`,
+          `Failed to delete bill in cloud (reverted local state): ${err instanceof Error ? err.message : String(err)}`,
         )
       })
     }
@@ -613,6 +642,9 @@ export default function App() {
   }
 
   function handleRecordStandaloneReturn(record: TileReturnRecord) {
+    if (!ensureOnlineForCloudTx()) return
+    const prevInventory = inventory
+    const prevReturns = tileReturns
     setInventory((prev) =>
       addReturnedBoxesToInventory(
         prev,
@@ -623,9 +655,11 @@ export default function App() {
     setTileReturns((prev) => [record, ...prev])
     if (isFirebaseConfigured) {
       void logReturnTransaction({ returnRecord: record }).catch((err) => {
+        setInventory(prevInventory)
+        setTileReturns(prevReturns)
         showBackupMsg(
           'err',
-          `Cloud sync failed for return: ${err instanceof Error ? err.message : String(err)}`,
+          `Cloud sync failed for return (reverted local state): ${err instanceof Error ? err.message : String(err)}`,
         )
       })
     }
@@ -633,7 +667,10 @@ export default function App() {
 
   function handleDeleteStandaloneReturn(returnId: string) {
     if (!isOwner) return
+    if (!ensureOnlineForCloudTx()) return
     const target = tileReturns.find((r) => r.id === returnId)
+    const prevInventory = inventory
+    const prevReturns = tileReturns
     if (target && target.boxesReturned > 0) {
       setInventory((prev) =>
         reverseReturnedBoxesFromInventory(
@@ -646,9 +683,11 @@ export default function App() {
     setTileReturns((prev) => prev.filter((r) => r.id !== returnId))
     if (isFirebaseConfigured) {
       void deleteReturnFromFirestore(returnId, target).catch((err) => {
+        setInventory(prevInventory)
+        setTileReturns(prevReturns)
         showBackupMsg(
           'err',
-          `Failed to delete return in cloud: ${err instanceof Error ? err.message : String(err)}`,
+          `Failed to delete return in cloud (reverted local state): ${err instanceof Error ? err.message : String(err)}`,
         )
       })
     }
@@ -789,18 +828,18 @@ export default function App() {
   function handleChangeInventory(
     updater: InventoryItem[] | ((prev: InventoryItem[]) => InventoryItem[]),
   ) {
-    setInventory((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater
-      if (isFirebaseConfigured && isOwner) {
-        void syncInventoryToFirestore(prev, next).catch((err) => {
-          showBackupMsg(
-            'err',
-            `Stock cloud sync failed: ${err instanceof Error ? err.message : String(err)}`,
-          )
-        })
-      }
-      return next
-    })
+    const prevInventory = inventory
+    const next = typeof updater === 'function' ? updater(prevInventory) : updater
+    setInventory(next)
+    if (isFirebaseConfigured && isOwner) {
+      void syncInventoryToFirestore(prevInventory, next).catch((err) => {
+        setInventory(prevInventory)
+        showBackupMsg(
+          'err',
+          `Stock cloud sync failed (reverted local state): ${err instanceof Error ? err.message : String(err)}`,
+        )
+      })
+    }
   }
 
   function handleChangeExpenses(
@@ -2117,10 +2156,30 @@ export default function App() {
               advanceBookings={advanceBookings}
               currentUid={user?.uid ?? 'local-user'}
               userRole={role ?? (isOwner ? 'owner' : 'employee')}
-              onCreateBooking={handleCreateAdvanceBooking}
-              onUpdateBooking={handleUpdateAdvanceBooking}
-              onReleaseBooking={handleReleaseAdvanceBooking}
-              onConvertBooking={handleConvertAdvanceToBill}
+              onCreateBooking={async (input) => {
+                if (!ensureOnlineForCloudTx()) {
+                  throw new Error('Offline mode: reconnect to internet to confirm transactions and lock stock')
+                }
+                return handleCreateAdvanceBooking(input)
+              }}
+              onUpdateBooking={async (id, updates) => {
+                if (!ensureOnlineForCloudTx()) {
+                  throw new Error('Offline mode: reconnect to internet to confirm transactions and lock stock')
+                }
+                return handleUpdateAdvanceBooking(id, updates)
+              }}
+              onReleaseBooking={async (id) => {
+                if (!ensureOnlineForCloudTx()) {
+                  throw new Error('Offline mode: reconnect to internet to confirm transactions and lock stock')
+                }
+                return handleReleaseAdvanceBooking(id)
+              }}
+              onConvertBooking={async (id, split) => {
+                if (!ensureOnlineForCloudTx()) {
+                  throw new Error('Offline mode: reconnect to internet to confirm transactions and lock stock')
+                }
+                return handleConvertAdvanceToBill(id, split)
+              }}
             />
           </Suspense>
         )}
@@ -2150,7 +2209,12 @@ export default function App() {
               todayDate={todayISO()}
               onRecordReturn={handleRecordStandaloneReturn}
               onDeleteReturn={handleDeleteStandaloneReturn}
-              onConfirmExchange={handleConfirmExchangeBill}
+              onConfirmExchange={async (input) => {
+                if (!ensureOnlineForCloudTx()) {
+                  throw new Error('Offline mode: reconnect to internet to confirm transactions and lock stock')
+                }
+                return handleConfirmExchangeBill(input)
+              }}
               isEmployeeMode={isEmployee}
             />
           </Suspense>
@@ -2162,7 +2226,12 @@ export default function App() {
             onChangeInventory={handleChangeInventory}
             savedBills={savedBills}
             isEmployeeMode={isEmployee}
-            onLogDamagedStock={handleLogDamagedStock}
+            onLogDamagedStock={async (input) => {
+              if (!ensureOnlineForCloudTx()) {
+                throw new Error('Offline mode: reconnect to internet to confirm transactions and lock stock')
+              }
+              return handleLogDamagedStock(input)
+            }}
             stockAdjustments={stockAdjustments}
             advanceBookings={advanceBookings}
           />

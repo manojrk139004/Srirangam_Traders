@@ -800,4 +800,111 @@ describe('Bill summary & business KPI analytics', () => {
       tile2x4.boxes,
     )
   })
+
+  it('includes split-payment credit bills in credit ledger, 7-day reminders, and locked margin', () => {
+    const inv = createInitialSampleInventory()
+    const bills: SavedBill[] = [
+      makeBill({
+        id: 'split-cr-1',
+        date: '2026-11-20',
+        customerName: 'Anand',
+        customerPhone: '98450 44444',
+        paymentMode: 'Cash',
+        grandTotal: '10000.00',
+        paymentSplit: {
+          cashPaid: '2000.00',
+          upiPaid: '1000.00',
+          creditBalance: '7000.00',
+        },
+        totalFactoryCost: '6000.00',
+        netProfit: '4000.00',
+        netProfitPct: '40.00',
+        creditPayments: [],
+        items: [],
+      }),
+    ]
+
+    const report = computeBillAnalytics(bills, inv, {
+      referenceDate: '2026-12-04',
+      selectedMonth: '2026-12',
+      selectedYear: '2026',
+    })
+
+    expect(report.creditBillCount).toBe(1)
+    expect(report.totalCreditsGiven.toFixed(2)).toBe('7000.00')
+    expect(report.totalCreditAmount.toFixed(2)).toBe('7000.00')
+    expect(report.creditLedger).toHaveLength(1)
+    expect(report.creditLedger[0].customerName).toBe('Anand')
+    expect(report.creditLedger[0].totalInitialPaid.toFixed(2)).toBe('3000.00')
+    expect(report.creditLedger[0].totalPending.toFixed(2)).toBe('7000.00')
+    expect(report.creditRemindersDue).toHaveLength(1)
+    expect(report.creditRemindersDue[0].customerName).toBe('Anand')
+    expect(report.totalOutstandingLockedMargin.toFixed(2)).toBe('1000.00')
+    expect(report.outstandingLockedMarginBillCount).toBe(1)
+  })
+
+  it('surfaces uncosted revenue separately while keeping trackedNetProfitPct accurate for mixed costed/uncosted bills', () => {
+    const inv = createInitialSampleInventory()
+    const bills: SavedBill[] = [
+      makeBill({
+        id: 'mixed-1',
+        date: '2026-12-05',
+        paymentMode: 'Cash',
+        grandTotal: '8900.00', // 8000 costed + 900 uncosted
+        totalFactoryCost: '5000.00',
+        netProfit: '3000.00',
+        netProfitPct: '37.50',
+        items: [
+          {
+            label: 'Floor',
+            tileSize: '2 × 4 ft',
+            tileDesignName: 'Armani Grey Glossy',
+            boxes: 10,
+            ratePerBox: '800.00',
+            lineTotal: '8000.00',
+            inventoryItemId: 'inv-armani-grey',
+          },
+          {
+            label: 'Adhesive',
+            tileSize: '-',
+            tileDesignName: 'Tile Adhesive 20kg',
+            boxes: 2,
+            ratePerBox: '450.00',
+            lineTotal: '900.00',
+            inventoryItemId: '',
+          },
+        ],
+      }),
+      makeBill({
+        id: 'uncosted-only-1',
+        date: '2026-12-05',
+        paymentMode: 'UPI',
+        grandTotal: '1100.00',
+        items: [
+          {
+            label: 'Grout',
+            tileSize: '-',
+            tileDesignName: 'Epoxy Grout',
+            boxes: 2,
+            ratePerBox: '550.00',
+            lineTotal: '1100.00',
+            inventoryItemId: '',
+          },
+        ],
+      }),
+    ]
+
+    const report = computeBillAnalytics(bills, inv, {
+      referenceDate: '2026-12-05',
+      selectedMonth: '2026-12',
+      selectedYear: '2026',
+    })
+
+    expect(report.today.revenue.toFixed(2)).toBe('10000.00')
+    expect(report.today.costedRevenue.toFixed(2)).toBe('8000.00')
+    expect(report.today.uncostedRevenue.toFixed(2)).toBe('2000.00')
+    expect(report.today.trackedNetProfit.toFixed(2)).toBe('3000.00')
+    expect(report.today.trackedNetProfitPct).toBeCloseTo(37.5, 2)
+    expect(report.yearUncostedRevenue.toFixed(2)).toBe('2000.00')
+  })
 })

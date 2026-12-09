@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // In-memory mock Firestore store
 const mockStore = new Map<string, Record<string, unknown>>()
+const mockThrowPaths = new Set<string>()
 const mockDocsForGetDocs: Array<{ id: string; data: () => Record<string, unknown> }> = []
 let recordedQueryConstraints: Array<{ type: string; args: unknown[] }> = []
 
@@ -75,6 +76,9 @@ vi.mock('firebase/firestore', () => {
     const stagedWrites: Array<() => void> = []
     const tx = {
       get: async (ref: { path: string; id: string }) => {
+        if (mockThrowPaths.has(ref.path)) {
+          throw new Error('Missing or insufficient permissions (permission-denied)')
+        }
         const data = mockStore.get(ref.path)
         return {
           id: ref.id,
@@ -138,16 +142,20 @@ vi.mock('firebase/firestore', () => {
 })
 
 import {
+  approveAndFinalizeDraftTransaction,
   computeAdvanceBookingStockDeltas,
   computeExchangeTotals,
   confirmBillTransaction,
   confirmExchangeBillTransaction,
   convertAdvanceToBillTransaction,
   createAdvanceBookingTransaction,
+  deleteBillFromFirestore,
   deleteBillTransaction,
   fetchOlderBills,
   formatBillSmsPreview,
+  logCreditPaymentTransaction,
   logDamagedStockTransaction,
+  logReturnTransaction,
   normalizeCustomerDocId,
   releaseAdvanceBookingTransaction,
   updateAdvanceBookingTransaction,
@@ -747,5 +755,391 @@ describe('Firestore V2 transactions & pagination', () => {
       .filter(([k]) => k.startsWith('auditLog/'))
       .map(([, v]) => v as { action: string; entityId: string })
     expect(auditEntries.some((e) => e.action === 'advance_released' && e.entityId === booking.id)).toBe(true)
+    expect(mockStore.get('customers/cust_9123456789')?.advanceBalance).toBe('0.00')
+  })
+
+  it('rejects invalid or negative decimal inputs across helpers and transactions', async () => {
+    expect(() =>
+      computeExchangeTotals(
+        [],
+        [{ boxes: 2, ratePerBox: 'abc' }],
+        '0',
+      ),
+    ).toThrow(/Invalid decimal/)
+
+    expect(() =>
+      computeExchangeTotals(
+        [],
+        [{ boxes: 2, ratePerBox: '100' }],
+        '-10',
+      ),
+    ).toThrow(/Invalid decimal/)
+
+    await expect(
+      confirmBillTransaction({
+        bill: {
+          date: '2026-12-09',
+          customerName: 'Bad Split',
+          customerPhone: '9876543210',
+          villageSite: 'Salem',
+          paymentMode: 'Cash',
+          items: [
+            {
+              id: 'i1',
+              label: 'Ivory Gloss',
+              tileSize: '2 × 4 ft',
+              tileDesignName: 'Ivory Gloss',
+              boxes: 1,
+              ratePerBox: '500.00',
+              lineTotal: '500.00',
+              inventoryItemId: 'tile-1',
+            },
+          ],
+          totalBoxes: 1,
+          grandTotal: '500.00',
+        },
+        paymentSplit: { cashPaid: 'abc', upiPaid: '0', creditBalance: '0' },
+      }),
+    ).rejects.toThrow(/Invalid decimal/)
+
+    await expect(
+      logCreditPaymentTransaction('bill_NONEXISTENT', {
+        date: '2026-12-09',
+        amount: '-50',
+        mode: 'Cash',
+      }),
+    ).rejects.toThrow(/Invalid decimal/)
+  })
+
+  it('confirmBillTransaction enforces payment split sum and credits excessAdvanceAmount', async () => {
+    await expect(
+      confirmBillTransaction({
+        bill: {
+          date: '2026-12-09',
+          customerName: 'Kiran',
+          customerPhone: '9876500001',
+          villageSite: 'Trichy',
+          paymentMode: 'Cash',
+          items: [
+            {
+              id: 'i1',
+              label: 'Ivory Gloss',
+              tileSize: '2 × 4 ft',
+              tileDesignName: 'Ivory Gloss',
+              boxes: 2,
+              ratePerBox: '500.00',
+              lineTotal: '1000.00',
+              inventoryItemId: 'tile-1',
+            },
+          ],
+          totalBoxes: 2,
+          grandTotal: '1000.00',
+        },
+        paymentSplit: { cashPaid: '700.00', upiPaid: '100.00', creditBalance: '0.00' },
+      }),
+    ).rejects.toThrow(/Payment split mismatch/)
+
+    const res = await confirmBillTransaction({
+      bill: {
+        date: '2026-12-09',
+        customerName: 'Kiran',
+        customerPhone: '9876500001',
+        villageSite: 'Trichy',
+        paymentMode: 'Cash',
+        items: [
+          {
+            id: 'i1',
+            label: 'Ivory Gloss',
+            tileSize: '2 × 4 ft',
+            tileDesignName: 'Ivory Gloss',
+            boxes: 2,
+            ratePerBox: '500.00',
+            lineTotal: '1000.00',
+            inventoryItemId: 'tile-1',
+          },
+        ],
+        totalBoxes: 2,
+        grandTotal: '1000.00',
+      },
+      paymentSplit: { cashPaid: '1000.00', upiPaid: '0.00', creditBalance: '0.00' },
+      excessAdvanceAmount: '250.00',
+    })
+
+    expect(mockStore.get('customers/cust_9876500001')?.advanceBalance).toBe('250.00')
+
+    // Deleting this bill subtracts excessAdvanceAmount clamped at 0.00
+    await deleteBillTransaction(res.bill.id, 'owner-uid')
+    expect(mockStore.get('customers/cust_9876500001')?.advanceBalance).toBe('0.00')
+  })
+
+  it('updateAdvanceBookingTransaction adjusts customer advanceBalance and rejects negative balance', async () => {
+    const booking = await createAdvanceBookingTransaction({
+      id: 'adv-upd-bal',
+      customerName: 'Suresh',
+      customerPhone: '9876500002',
+      villageSite: 'Erode',
+      items: [
+        {
+          id: 'ai-1',
+          inventoryItemId: 'tile-1',
+          tileDesignName: 'Ivory Gloss',
+          tileSize: '2 × 4 ft',
+          boxes: 4,
+          ratePerBox: '500.00',
+          lineTotal: '2000.00',
+        },
+      ],
+      subtotal: '2000.00',
+      advanceAmount: '500.00',
+      paymentSplit: { cashPaid: '500.00', upiPaid: '0.00', creditBalance: '0.00' },
+      holdDays: 5,
+      bookedDate: '2026-12-09',
+      expiresAt: '2026-12-14',
+    })
+    expect(mockStore.get('customers/cust_9876500002')?.advanceBalance).toBe('500.00')
+
+    await updateAdvanceBookingTransaction(booking.id, { advanceAmount: '800.00' })
+    expect(mockStore.get('customers/cust_9876500002')?.advanceBalance).toBe('800.00')
+
+    // Simulate customer having spent 600 of their 800 advance elsewhere -> 200 left
+    mockStore.set('customers/cust_9876500002', {
+      ...(mockStore.get('customers/cust_9876500002') ?? {}),
+      advanceBalance: '200.00',
+    })
+    // Reducing advance from 800 to 400 (-400) would push 200 -> -200, must throw
+    await expect(
+      updateAdvanceBookingTransaction(booking.id, { advanceAmount: '400.00' }),
+    ).rejects.toThrow(/advanceBalance.*negative/i)
+  })
+
+  it('deleteBillTransaction restores advanceBalance on advance_converted bill and logs missing tile', async () => {
+    const booking = await createAdvanceBookingTransaction({
+      id: 'adv-conv-del',
+      customerName: 'Meena',
+      customerPhone: '9876500003',
+      villageSite: 'Karur',
+      items: [
+        {
+          id: 'ai-conv',
+          inventoryItemId: 'tile-1',
+          tileDesignName: 'Ivory Gloss',
+          tileSize: '2 × 4 ft',
+          boxes: 4,
+          ratePerBox: '500.00',
+          lineTotal: '2000.00',
+        },
+      ],
+      subtotal: '2000.00',
+      advanceAmount: '700.00',
+      paymentSplit: { cashPaid: '700.00', upiPaid: '0.00', creditBalance: '0.00' },
+      holdDays: 5,
+      bookedDate: '2026-12-09',
+      expiresAt: '2026-12-14',
+    })
+    const { bill } = await convertAdvanceToBillTransaction(booking.id, {
+      cashPaid: '1300.00',
+      upiPaid: '0.00',
+      creditBalance: '0.00',
+    })
+    expect(mockStore.get('customers/cust_9876500003')?.advanceBalance).toBe('0.00')
+
+    const audit = await deleteBillTransaction(bill.id, 'owner-uid')
+    expect(mockStore.get('customers/cust_9876500003')?.advanceBalance).toBe('700.00')
+    expect(mockStore.get(`advanceBookings/${booking.id}`)?.status).toBe('active')
+    expect(audit.details).toContain('Reverted advance booking')
+
+    // Missing tile during stock restoration logs stock_restore_missing_tile
+    mockStore.set('bills/bill_missing_tile', {
+      id: 'bill_missing_tile',
+      invoiceNumber: 'INV-MISSING',
+      date: '2026-12-09',
+      customerName: 'Ghost',
+      customerPhone: '',
+      villageSite: '',
+      paymentMode: 'Cash',
+      items: [
+        {
+          id: 'li-1',
+          label: 'Deleted Tile',
+          tileSize: '2 × 4 ft',
+          tileDesignName: 'Deleted Tile',
+          boxes: 3,
+          ratePerBox: '100.00',
+          lineTotal: '300.00',
+          inventoryItemId: 'tile-deleted-999',
+        },
+      ],
+      totalBoxes: 3,
+      grandTotal: '300.00',
+      createdAt: '2026-12-09T00:00:00Z',
+    })
+    await deleteBillTransaction('bill_missing_tile', 'owner-uid')
+    const missingLogs = Array.from(mockStore.values()).filter(
+      (v) => v.action === 'stock_restore_missing_tile' && v.entityId === 'tile-deleted-999',
+    )
+    expect(missingLogs.length).toBe(1)
+  })
+
+  it('logCreditPaymentTransaction falls back to normalized customerId on overpayment and logs audit', async () => {
+    const { bill } = await confirmBillTransaction({
+      bill: {
+        date: '2026-12-09',
+        customerName: 'Anand',
+        customerPhone: '9876500004',
+        villageSite: 'Madurai',
+        paymentMode: 'Credit / Balance',
+        amountPaidInitial: '200.00',
+        items: [
+          {
+            id: 'i1',
+            label: 'Ivory Gloss',
+            tileSize: '2 × 4 ft',
+            tileDesignName: 'Ivory Gloss',
+            boxes: 1,
+            ratePerBox: '500.00',
+            lineTotal: '500.00',
+            inventoryItemId: 'tile-1',
+          },
+        ],
+        totalBoxes: 1,
+        grandTotal: '500.00',
+      },
+    })
+
+    // Overpay by 150 without passing paymentInput.customerId
+    const res = await logCreditPaymentTransaction(bill.id, {
+      date: '2026-12-09',
+      amount: '450.00',
+      mode: 'UPI',
+    })
+    expect(res.advanceAdded).toBe('150.00')
+    expect(mockStore.get('customers/cust_9876500004')?.advanceBalance).toBe('150.00')
+    const logs = Array.from(mockStore.values()).filter(
+      (v) => v.action === 'credit_payment_recorded' && v.entityId === bill.id,
+    )
+    expect(logs.length).toBe(1)
+  })
+
+  it('logDamagedStockTransaction handles permission-denied on tiles_pricing and logs audit', async () => {
+    mockThrowPaths.add('tiles_pricing/tile-1')
+    try {
+      const adj = (await logDamagedStockTransaction({
+        date: '2026-12-09',
+        inventoryItemId: 'tile-1',
+        damagedBoxes: 2,
+        reason: 'Unloading',
+      })) as { factoryCostLoss: string; costPendingOwnerReview?: boolean; id: string }
+
+      expect(adj.factoryCostLoss).toBe('0.00')
+      expect(adj.costPendingOwnerReview).toBe(true)
+      expect(mockStore.get('tiles_public/tile-1')?.boxesInStock).toBe(48)
+      const logs = Array.from(mockStore.values()).filter(
+        (v) => v.action === 'damaged_stock_logged' && v.entityId === adj.id,
+      )
+      expect(logs.length).toBe(1)
+    } finally {
+      mockThrowPaths.delete('tiles_pricing/tile-1')
+    }
+  })
+
+  it('approveAndFinalizeDraftTransaction writes SMS, paymentSplit, customer upsert, and audit log', async () => {
+    mockStore.set('draftBills/draft-1', {
+      id: 'draft-1',
+      date: '2026-12-09',
+      customerName: 'Vijay',
+      customerPhone: '9876500005',
+      villageSite: 'Coimbatore',
+      paymentMode: 'UPI',
+      items: [
+        {
+          id: 'd-1',
+          label: 'Ivory Gloss',
+          tileSize: '2 × 4 ft',
+          tileDesignQuery: 'Ivory Gloss',
+          boxes: 2,
+          ratePerBox: '500.00',
+          inventoryItemId: 'tile-1',
+        },
+      ],
+      totalBoxes: 2,
+      subtotal: '1000.00',
+      finalTotal: '1000.00',
+      status: 'pending_approval',
+      createdAt: '2026-12-09T00:00:00Z',
+      updatedAt: '2026-12-09T00:00:00Z',
+    })
+
+    const { bill, draft } = await approveAndFinalizeDraftTransaction({
+      id: 'draft-1',
+      date: '2026-12-09',
+      customerName: 'Vijay',
+      customerPhone: '9876500005',
+      villageSite: 'Coimbatore',
+      paymentMode: 'UPI',
+      items: [
+        {
+          id: 'd-1',
+          label: 'Ivory Gloss',
+          tileSize: '2 × 4 ft',
+          tileDesignQuery: 'Ivory Gloss',
+          boxes: 2,
+          ratePerBox: '500.00',
+          inventoryItemId: 'tile-1',
+        },
+      ],
+      totalBoxes: 2,
+      subtotal: '1000.00',
+      finalTotal: '1000.00',
+      status: 'pending_approval',
+      createdAt: '2026-12-09T00:00:00Z',
+      updatedAt: '2026-12-09T00:00:00Z',
+    } as never)
+
+    expect(draft.status).toBe('approved')
+    expect(bill.paymentSplit).toEqual({
+      cashPaid: '0.00',
+      upiPaid: '1000.00',
+      creditBalance: '0.00',
+    })
+    expect(bill.smsStatus).toBe('pending')
+    expect(bill.smsTextPreview).toContain('Vijay')
+    expect(mockStore.get('customers/cust_9876500005')?.name).toBe('Vijay')
+    const logs = Array.from(mockStore.values()).filter(
+      (v) => v.action === 'draft_approved_and_finalized' && v.entityId === 'draft-1',
+    )
+    expect(logs.length).toBe(1)
+  })
+
+  it('logReturnTransaction and deleteBillFromFirestore write auditLog entries', async () => {
+    const ret = await logReturnTransaction({
+      returnRecord: {
+        date: '2026-12-09',
+        inventoryItemId: 'tile-1',
+        tileDesignName: 'Ivory Gloss',
+        tileSize: '2 × 4 ft',
+        boxesReturned: 2,
+        amountReturnedTotal: '1000.00',
+        returnedPerBox: '500.00',
+        normalSellingRate: '500.00',
+        factoryRate: '400.00',
+        handlingRetainedTotal: '0.00',
+        handlingRetainedPerBox: '0.00',
+        reason: 'Excess boxes',
+        refundMode: 'Cash',
+      },
+    })
+    expect(mockStore.get('tiles_public/tile-1')?.boxesInStock).toBe(52)
+    expect(
+      Array.from(mockStore.values()).some(
+        (v) => v.action === 'return_recorded' && v.entityId === ret.id,
+      ),
+    ).toBe(true)
+
+    await deleteBillFromFirestore('bill_legacy_1', false)
+    expect(
+      Array.from(mockStore.values()).some(
+        (v) => v.action === 'legacy_bill_deleted' && v.entityId === 'bill_legacy_1',
+      ),
+    ).toBe(true)
   })
 })

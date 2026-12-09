@@ -1,5 +1,5 @@
 import Decimal from 'decimal.js'
-import { parseNonNegativeDecimal } from './tileCalculator'
+import { formatINR, parseNonNegativeDecimal } from './tileCalculator'
 
 export type BathroomInputMode = 'rect' | 'walls'
 export type TileLayerKey = 'dark' | 'design' | 'light' | 'top'
@@ -414,9 +414,19 @@ export function formatRowRanges(rows: number[]): string {
 }
 
 export function formatBathDecimal(val: Decimal, decimals = 2): string {
-  return Number(
-    val.toDecimalPlaces(decimals, Decimal.ROUND_HALF_UP).toString(),
-  ).toLocaleString('en-IN')
+  const rounded = val.toDecimalPlaces(decimals, Decimal.ROUND_HALF_UP)
+  if (decimals === 2) {
+    return formatINR(rounded, false)
+  }
+  const fixed = rounded.toFixed(decimals).replace(/\.?0+$/, '')
+  const [intPart, decPart] = fixed.split('.')
+  const sign = intPart.startsWith('-') ? '-' : ''
+  const digits = sign ? intPart.slice(1) : intPart
+  const grouped =
+    digits.length <= 3
+      ? digits
+      : `${digits.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',')},${digits.slice(-3)}`
+  return decPart ? `${sign}${grouped}.${decPart}` : `${sign}${grouped}`
 }
 
 export function buildWhatsAppQuoteText(

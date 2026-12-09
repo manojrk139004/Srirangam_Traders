@@ -23,7 +23,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore'
 import { auth, db, isFirebaseConfigured } from './firebase'
-import { parseNonNegativeDecimal } from './tileCalculator'
+import { parseNonNegativeDecimal, tryParseNonNegativeDecimal } from './tileCalculator'
 import {
   BILLS_STORAGE_KEY,
   createDefaultProfitTiers,
@@ -149,7 +149,6 @@ function mapPublicTileDoc(id: string, data: DocumentData): InventoryItem {
     category: typeof data.category === 'string' ? (data.category as InventoryItem['category']) : 'Floor',
     boxes: Math.max(0, Math.floor(boxes)),
     defaultRate: typeof data.defaultRate === 'string' ? data.defaultRate : String(data.defaultRate ?? ''),
-    factoryRate: typeof data.factoryRate === 'string' ? data.factoryRate : undefined,
     updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
     addedAt: typeof data.addedAt === 'string' ? data.addedAt : undefined,
     itemType: data.itemType === 'general' ? 'general' : undefined,
@@ -268,11 +267,30 @@ function writeAuditLogInTx(
   })
 }
 
+function requireNonNegativeDecimal(
+  value: string | number | undefined | null,
+  fieldName = 'amount',
+  defaultWhenEmpty = '0',
+): Decimal {
+  if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+    const fallback = tryParseNonNegativeDecimal(defaultWhenEmpty)
+    if (!fallback) {
+      throw new Error(`Invalid decimal ${fieldName}: "${String(value ?? '')}"`)
+    }
+    return fallback
+  }
+  const parsed = tryParseNonNegativeDecimal(value)
+  if (!parsed) {
+    throw new Error(`Invalid decimal ${fieldName}: "${String(value)}"`)
+  }
+  return parsed
+}
+
 function normalizePaymentSplit(split: PaymentSplit): PaymentSplit {
   return {
-    cashPaid: new Decimal(split.cashPaid || 0).toFixed(2),
-    upiPaid: new Decimal(split.upiPaid || 0).toFixed(2),
-    creditBalance: new Decimal(split.creditBalance || 0).toFixed(2),
+    cashPaid: requireNonNegativeDecimal(split.cashPaid, 'cashPaid').toFixed(2),
+    upiPaid: requireNonNegativeDecimal(split.upiPaid, 'upiPaid').toFixed(2),
+    creditBalance: requireNonNegativeDecimal(split.creditBalance, 'creditBalance').toFixed(2),
   }
 }
 
@@ -286,14 +304,14 @@ function resolvePaymentSplit(bill: {
   if (bill.paymentSplit) {
     return normalizePaymentSplit(bill.paymentSplit)
   }
-  const grandDec = new Decimal(bill.grandTotal || 0)
+  const grandDec = requireNonNegativeDecimal(bill.grandTotal, 'grandTotal')
   if (bill.paymentMode === 'UPI') {
     return { cashPaid: '0.00', upiPaid: grandDec.toFixed(2), creditBalance: '0.00' }
   }
   if (bill.paymentMode === 'Credit / Balance') {
     const paidInit = Decimal.min(
       grandDec,
-      Decimal.max(0, new Decimal(bill.amountPaidInitial || 0)),
+      requireNonNegativeDecimal(bill.amountPaidInitial, 'amountPaidInitial'),
     )
     const creditBal = Decimal.max(0, grandDec.minus(paidInit))
     if (bill.initialPaidMode === 'UPI') {
@@ -355,8 +373,10 @@ export function computeExchangeTotals(
   for (const ret of returnedItems) {
     const line =
       ret.lineTotal !== undefined && ret.lineTotal !== ''
-        ? new Decimal(ret.lineTotal)
-        : new Decimal(ret.ratePerBox || 0).times(Math.max(0, Math.floor(ret.boxesReturned) || 0))
+        ? requireNonNegativeDecimal(ret.lineTotal, 'returnedItem.lineTotal')
+        : requireNonNegativeDecimal(ret.ratePerBox, 'returnedItem.ratePerBox').times(
+            Math.max(0, Math.floor(ret.boxesReturned) || 0),
+          )
     returnCreditDec = returnCreditDec.plus(line)
   }
 
@@ -364,12 +384,14 @@ export function computeExchangeTotals(
   for (const item of newItems) {
     const line =
       item.lineTotal !== undefined && item.lineTotal !== ''
-        ? new Decimal(item.lineTotal)
-        : new Decimal(item.ratePerBox || 0).times(Math.max(0, Math.floor(item.boxes) || 0))
+        ? requireNonNegativeDecimal(item.lineTotal, 'newItem.lineTotal')
+        : requireNonNegativeDecimal(item.ratePerBox, 'newItem.ratePerBox').times(
+            Math.max(0, Math.floor(item.boxes) || 0),
+          )
     newItemsDec = newItemsDec.plus(line)
   }
 
-  const discountDec = Decimal.max(0, new Decimal(discountAmount || 0))
+  const discountDec = requireNonNegativeDecimal(discountAmount, 'discountAmount')
   const netPayableDec = Decimal.max(0, newItemsDec.minus(discountDec).minus(returnCreditDec))
 
   return {
@@ -889,8 +911,10 @@ export interface ConfirmBillInput {
   bill: Omit<SavedBill, 'id' | 'invoiceNumber' | 'createdAt'> & {
     invoiceNumber?: string
     createdAt?: string
+    excessAdvanceAmount?: string
   }
   paymentSplit?: PaymentSplit
+  excessAdvanceAmount?: string
 }
 
 export interface ConfirmBillResult {
@@ -993,6 +1017,25 @@ export async function confirmBillTransaction(
       initialPaidMode: bill.initialPaidMode,
     })
 
+    const grandTotalDec = requireNonNegativeDecimal(bill.grandTotal, 'grandTotal')
+    if (grandTotalDec.gt(0)) {
+      const cashDec = requireNonNegativeDecimal(paymentSplit.cashPaid, 'cashPaid')
+      const upiDec = requireNonNegativeDecimal(paymentSplit.upiPaid, 'upiPaid')
+      const creditDec = requireNonNegativeDecimal(paymentSplit.creditBalance, 'creditBalance')
+      const splitTotal = cashDec.plus(upiDec).plus(creditDec)
+      if (splitTotal.minus(grandTotalDec).abs().gt(0.01)) {
+        throw new Error(
+          `Payment split mismatch: Cash (${cashDec.toFixed(2)}) + UPI (${upiDec.toFixed(2)}) + Credit (${creditDec.toFixed(2)}) = ${splitTotal.toFixed(2)} must equal Grand Total (${grandTotalDec.toFixed(2)}) within ±0.01.`,
+        )
+      }
+    }
+
+    const rawExcessAdvance = input.excessAdvanceAmount ?? bill.excessAdvanceAmount
+    const excessAdvanceDec =
+      rawExcessAdvance !== undefined
+        ? requireNonNegativeDecimal(rawExcessAdvance, 'excessAdvanceAmount')
+        : new Decimal(0)
+
     const smsMeta = buildSmsMetadata({
       invoiceNumber,
       customerName: bill.customerName,
@@ -1003,13 +1046,14 @@ export async function confirmBillTransaction(
     })
 
     const now = new Date().toISOString()
-    const savedBill: SavedBill = {
+    const savedBill: SavedBill & { excessAdvanceAmount?: string } = {
       ...bill,
       id: billId,
       invoiceNumber,
       billType: bill.billType ?? 'standard',
       customerId,
       paymentSplit,
+      ...(excessAdvanceDec.gt(0) ? { excessAdvanceAmount: excessAdvanceDec.toFixed(2) } : {}),
       ...smsMeta,
       items: bill.items.map((it) => ({
         ...it,
@@ -1035,6 +1079,10 @@ export async function confirmBillTransaction(
         updatedAt: now,
       })
     }
+    const existingAdvBal = custSnap.exists()
+      ? parseNonNegativeDecimal(String(custSnap.data().advanceBalance ?? '0'))
+      : new Decimal(0)
+    const nextAdvBal = existingAdvBal.plus(excessAdvanceDec).toFixed(2)
     tx.set(
       custRef,
       stripUndefined({
@@ -1042,9 +1090,7 @@ export async function confirmBillTransaction(
         name: bill.customerName?.trim() || 'Walk-in Customer',
         phone: bill.customerPhone?.trim() || '',
         villageSite: bill.villageSite?.trim() || undefined,
-        advanceBalance: custSnap.exists()
-          ? String(custSnap.data().advanceBalance ?? '0.00')
-          : '0.00',
+        advanceBalance: nextAdvBal,
         updatedAt: now,
       }),
       { merge: true },
@@ -1163,11 +1209,11 @@ export async function createAdvanceBookingTransaction(
       items: input.items.map((it) => ({
         ...it,
         boxes: Math.max(0, Math.floor(it.boxes) || 0),
-        ratePerBox: new Decimal(it.ratePerBox || 0).toFixed(2),
-        lineTotal: new Decimal(it.lineTotal || 0).toFixed(2),
+        ratePerBox: requireNonNegativeDecimal(it.ratePerBox, 'item.ratePerBox').toFixed(2),
+        lineTotal: requireNonNegativeDecimal(it.lineTotal, 'item.lineTotal').toFixed(2),
       })),
-      subtotal: new Decimal(input.subtotal || 0).toFixed(2),
-      advanceAmount: new Decimal(input.advanceAmount || 0).toFixed(2),
+      subtotal: requireNonNegativeDecimal(input.subtotal, 'subtotal').toFixed(2),
+      advanceAmount: requireNonNegativeDecimal(input.advanceAmount, 'advanceAmount').toFixed(2),
       paymentSplit: normalizePaymentSplit(input.paymentSplit),
       holdDays: Math.max(1, Math.floor(input.holdDays) || 1),
       bookedDate: input.bookedDate,
@@ -1280,6 +1326,10 @@ export async function updateAdvanceBookingTransaction(
       })
     }
 
+    const customerId = normalizeCustomerDocId(existing.customerName, existing.customerPhone)
+    const custRef = doc(firestore, 'customers', customerId)
+    const custSnap = await tx.get(custRef)
+
     const now = new Date().toISOString()
     const updatedBooking: AdvanceBooking = {
       ...existing,
@@ -1289,14 +1339,37 @@ export async function updateAdvanceBookingTransaction(
       items: nextItems.map((it) => ({
         ...it,
         boxes: Math.max(0, Math.floor(it.boxes) || 0),
-        ratePerBox: new Decimal(it.ratePerBox || 0).toFixed(2),
-        lineTotal: new Decimal(it.lineTotal || 0).toFixed(2),
+        ratePerBox: requireNonNegativeDecimal(it.ratePerBox, 'item.ratePerBox').toFixed(2),
+        lineTotal: requireNonNegativeDecimal(it.lineTotal, 'item.lineTotal').toFixed(2),
       })),
-      subtotal: updates.subtotal !== undefined ? new Decimal(updates.subtotal || 0).toFixed(2) : existing.subtotal,
-      advanceAmount: updates.advanceAmount !== undefined ? new Decimal(updates.advanceAmount || 0).toFixed(2) : existing.advanceAmount,
+      subtotal:
+        updates.subtotal !== undefined
+          ? requireNonNegativeDecimal(updates.subtotal, 'subtotal').toFixed(2)
+          : existing.subtotal,
+      advanceAmount:
+        updates.advanceAmount !== undefined
+          ? requireNonNegativeDecimal(updates.advanceAmount, 'advanceAmount').toFixed(2)
+          : existing.advanceAmount,
       paymentSplit: updates.paymentSplit ? normalizePaymentSplit(updates.paymentSplit) : existing.paymentSplit,
       holdDays: updates.holdDays !== undefined ? Math.max(1, Math.floor(updates.holdDays) || 1) : existing.holdDays,
       expiresAt: updates.expiresAt ?? existing.expiresAt,
+    }
+
+    const oldAdvanceDec = parseNonNegativeDecimal(existing.advanceAmount)
+    const newAdvanceDec = requireNonNegativeDecimal(updatedBooking.advanceAmount, 'advanceAmount')
+    const advDelta = newAdvanceDec.minus(oldAdvanceDec)
+    let nextAdvBalStr: string | null = null
+    if (!advDelta.isZero()) {
+      const existingAdvBal = custSnap.exists()
+        ? parseNonNegativeDecimal(String(custSnap.data().advanceBalance ?? '0'))
+        : new Decimal(0)
+      const nextAdvBal = existingAdvBal.plus(advDelta)
+      if (nextAdvBal.lt(0)) {
+        throw new Error(
+          `Cannot reduce advance by Rs.${advDelta.abs().toFixed(2)}: customer advanceBalance (Rs.${existingAdvBal.toFixed(2)}) would go negative.`,
+        )
+      }
+      nextAdvBalStr = nextAdvBal.toFixed(2)
     }
 
     for (const upd of stockUpdates) {
@@ -1305,6 +1378,20 @@ export async function updateAdvanceBookingTransaction(
         boxes: upd.nextBoxes,
         updatedAt: now,
       })
+    }
+    if (nextAdvBalStr !== null) {
+      tx.set(
+        custRef,
+        stripUndefined({
+          id: customerId,
+          name: updatedBooking.customerName,
+          phone: updatedBooking.customerPhone ?? '',
+          villageSite: updatedBooking.villageSite || undefined,
+          advanceBalance: nextAdvBalStr,
+          updatedAt: now,
+        }),
+        { merge: true },
+      )
     }
     tx.set(advRef, stripUndefined({ ...updatedBooking, updatedAt: now }), { merge: true })
     writeAuditLogInTx(tx, firestore, {
@@ -1369,11 +1456,21 @@ export async function releaseAdvanceBookingTransaction(
       }
     }
 
+    const customerId = normalizeCustomerDocId(existing.customerName, existing.customerPhone)
+    const custRef = doc(firestore, 'customers', customerId)
+    const custSnap = await tx.get(custRef)
+
     const now = new Date().toISOString()
     const updatedBooking: AdvanceBooking = {
       ...existing,
       status: nextStatus,
     }
+
+    const bookingAdvDec = parseNonNegativeDecimal(existing.advanceAmount)
+    const existingAdvBal = custSnap.exists()
+      ? parseNonNegativeDecimal(String(custSnap.data().advanceBalance ?? '0'))
+      : new Decimal(0)
+    const nextAdvBal = Decimal.max(0, existingAdvBal.minus(bookingAdvDec)).toFixed(2)
 
     for (const upd of stockUpdates) {
       tx.update(upd.ref, {
@@ -1382,12 +1479,26 @@ export async function releaseAdvanceBookingTransaction(
         updatedAt: now,
       })
     }
+    if (custSnap.exists() || bookingAdvDec.gt(0)) {
+      tx.set(
+        custRef,
+        stripUndefined({
+          id: customerId,
+          name: existing.customerName,
+          phone: existing.customerPhone ?? '',
+          villageSite: existing.villageSite || undefined,
+          advanceBalance: nextAdvBal,
+          updatedAt: now,
+        }),
+        { merge: true },
+      )
+    }
     tx.set(advRef, stripUndefined({ ...updatedBooking, updatedAt: now }), { merge: true })
     writeAuditLogInTx(tx, firestore, {
       action: 'advance_released',
       entityType: 'advanceBooking',
       entityId: bookingId,
-      details: `Released advance booking (${nextStatus}) for ${existing.customerName}, restoring locked stock`,
+      details: `Released advance booking (${nextStatus}) for ${existing.customerName}, restoring locked stock and decrementing advanceBalance by Rs.${bookingAdvDec.toFixed(2)}`,
       now,
     })
 
@@ -1445,26 +1556,28 @@ export async function convertAdvanceToBillTransaction(
       (sum, it) =>
         sum.plus(
           it.lineTotal !== undefined && it.lineTotal !== ''
-            ? new Decimal(it.lineTotal)
-            : new Decimal(it.ratePerBox || 0).times(Math.max(0, Math.floor(it.boxes) || 0)),
+            ? requireNonNegativeDecimal(it.lineTotal, 'item.lineTotal')
+            : requireNonNegativeDecimal(it.ratePerBox, 'item.ratePerBox').times(
+                Math.max(0, Math.floor(it.boxes) || 0),
+              ),
         ),
       new Decimal(0),
     )
     const grandTotalDec =
       booking.subtotal !== undefined && booking.subtotal !== ''
-        ? new Decimal(booking.subtotal)
+        ? requireNonNegativeDecimal(booking.subtotal, 'subtotal')
         : itemsTotalDec
-    const advanceDec = Decimal.max(0, new Decimal(booking.advanceAmount || 0))
+    const advanceDec = requireNonNegativeDecimal(booking.advanceAmount, 'advanceAmount')
     const remainingAfterAdvance = Decimal.max(0, grandTotalDec.minus(advanceDec))
 
-    const advCash = new Decimal(booking.paymentSplit?.cashPaid || 0)
-    const advUpi = new Decimal(booking.paymentSplit?.upiPaid || 0)
+    const advCash = requireNonNegativeDecimal(booking.paymentSplit?.cashPaid, 'advanceCashPaid')
+    const advUpi = requireNonNegativeDecimal(booking.paymentSplit?.upiPaid, 'advanceUpiPaid')
 
     let paymentSplit: PaymentSplit
     if (finalPaymentSplit) {
-      const finCash = new Decimal(finalPaymentSplit.cashPaid || 0)
-      const finUpi = new Decimal(finalPaymentSplit.upiPaid || 0)
-      const finCredit = new Decimal(finalPaymentSplit.creditBalance || 0)
+      const finCash = requireNonNegativeDecimal(finalPaymentSplit.cashPaid, 'cashPaid')
+      const finUpi = requireNonNegativeDecimal(finalPaymentSplit.upiPaid, 'upiPaid')
+      const finCredit = requireNonNegativeDecimal(finalPaymentSplit.creditBalance, 'creditBalance')
       const finSum = finCash.plus(finUpi).plus(finCredit)
       // If caller passed only the balance settlement beyond advanceAmount, combine with booking split
       if (
@@ -1527,8 +1640,8 @@ export async function convertAdvanceToBillTransaction(
         boxes,
         soldBoxes: boxes,
         returnedBoxes: 0,
-        ratePerBox: new Decimal(it.ratePerBox || 0).toFixed(2),
-        lineTotal: new Decimal(it.lineTotal || 0).toFixed(2),
+        ratePerBox: requireNonNegativeDecimal(it.ratePerBox, 'item.ratePerBox').toFixed(2),
+        lineTotal: requireNonNegativeDecimal(it.lineTotal, 'item.lineTotal').toFixed(2),
         inventoryItemId: it.inventoryItemId,
       }
     })
@@ -1858,11 +1971,17 @@ export async function logDamagedStockTransaction(
     const pricingRef = doc(firestore, 'tiles_pricing', input.inventoryItemId)
     const adjRef = doc(firestore, 'stockAdjustments', adjId)
 
-    const [tileSnap, pricingSnap, existingAdjSnap] = await Promise.all([
+    const [tileSnap, existingAdjSnap] = await Promise.all([
       tx.get(tileRef),
-      tx.get(pricingRef),
       tx.get(adjRef),
     ])
+    let pricingSnap: Awaited<ReturnType<typeof tx.get>> | null = null
+    let pricingPermissionDenied = false
+    try {
+      pricingSnap = await tx.get(pricingRef)
+    } catch {
+      pricingPermissionDenied = true
+    }
 
     if (existingAdjSnap.exists()) {
       throw new Error(`Duplicate stock adjustment (${adjId}).`)
@@ -1880,16 +1999,25 @@ export async function logDamagedStockTransaction(
       )
     }
 
-    const pricingRate = pricingSnap.exists() ? pricingSnap.data().factoryRate : undefined
-    const rawRate =
-      (typeof pricingRate === 'string' && pricingRate.trim() ? pricingRate : undefined) ??
-      input.factoryRate ??
-      (typeof tileData.factoryRate === 'string' ? tileData.factoryRate : undefined) ??
-      '0'
-    const factoryCostLoss = new Decimal(rawRate || 0).times(damagedBoxes).toFixed(2)
+    const pricingRate = pricingSnap?.exists()
+      ? (pricingSnap.data() as Record<string, unknown> | undefined)?.factoryRate
+      : undefined
+    let factoryCostLoss = '0.00'
+    let costPendingOwnerReview = false
+    if (pricingPermissionDenied && !input.factoryRate) {
+      factoryCostLoss = '0.00'
+      costPendingOwnerReview = true
+    } else {
+      const rawRate =
+        (typeof pricingRate === 'string' && pricingRate.trim() ? pricingRate : undefined) ??
+        input.factoryRate ??
+        '0'
+      const rateDec = requireNonNegativeDecimal(rawRate, 'factoryRate')
+      factoryCostLoss = rateDec.times(damagedBoxes).toFixed(2)
+    }
 
     const now = new Date().toISOString()
-    const adjustment: StockAdjustment = {
+    const adjustment: StockAdjustment & { costPendingOwnerReview?: boolean } = {
       id: adjId,
       date: input.date,
       inventoryItemId: input.inventoryItemId,
@@ -1902,6 +2030,7 @@ export async function logDamagedStockTransaction(
       damagedBoxes,
       reason: input.reason,
       factoryCostLoss,
+      ...(costPendingOwnerReview ? { costPendingOwnerReview: true } : {}),
       createdAt: now,
       createdByUid: input.createdByUid ?? auth?.currentUser?.uid ?? '',
     }
@@ -1913,6 +2042,14 @@ export async function logDamagedStockTransaction(
       updatedAt: now,
     })
     tx.set(adjRef, stripUndefined(adjustment))
+    writeAuditLogInTx(tx, firestore, {
+      action: 'damaged_stock_logged',
+      entityType: 'stockAdjustment',
+      entityId: adjId,
+      details: `Logged ${damagedBoxes} damaged boxes for ${adjustment.tileDesignName} (${input.reason}, loss Rs.${factoryCostLoss}${costPendingOwnerReview ? ', pending owner review' : ''})`,
+      performedByUid: adjustment.createdByUid,
+      now,
+    })
 
     return adjustment
   })
@@ -1983,6 +2120,7 @@ export async function deleteBillTransaction(
       ref: DocumentReference<DocumentData>
       nextBoxes: number
     }> = []
+    const missingTiles: Array<{ itemId: string; delta: number }> = []
 
     for (const [itemId, delta] of stockDeltaByItem.entries()) {
       const tileRef = doc(firestore, 'tiles_public', itemId)
@@ -1993,17 +2131,72 @@ export async function deleteBillTransaction(
           ref: tileRef,
           nextBoxes: Math.max(0, liveBoxes + delta),
         })
+      } else {
+        missingTiles.push({ itemId, delta })
       }
     }
 
+    const creditStatus = getBillCreditStatus(bill)
+    const billExcessAdvanceRaw = (bill as SavedBill & { excessAdvanceAmount?: string })
+      .excessAdvanceAmount
+    const billExcessAdvanceDec = parseNonNegativeDecimal(String(billExcessAdvanceRaw ?? '0'))
+    const isRevertingConvertedAdvance = Boolean(
+      bill.billType === 'advance_converted' && advRef && advData && advData.status === 'converted',
+    )
+    const needsCustomerReconcile =
+      isRevertingConvertedAdvance || creditStatus.totalPaid.gt(0) || billExcessAdvanceDec.gt(0)
+
+    const customerId =
+      bill.customerId && bill.customerId.trim()
+        ? bill.customerId.trim()
+        : normalizeCustomerDocId(bill.customerName, bill.customerPhone)
+    const custRef = doc(firestore, 'customers', customerId)
+    const custSnap = needsCustomerReconcile ? await tx.get(custRef) : null
+
     const now = new Date().toISOString()
+    const detailNotes: string[] = [
+      `Deleted invoice ${bill.invoiceNumber || billId} (${bill.customerName}, Rs.${bill.grandTotal})`,
+    ]
+
+    let nextCustomerAdvBal: string | null = null
+    if (needsCustomerReconcile) {
+      let balDec =
+        custSnap && custSnap.exists()
+          ? parseNonNegativeDecimal(String(custSnap.data().advanceBalance ?? '0'))
+          : new Decimal(0)
+
+      if (isRevertingConvertedAdvance && advData) {
+        const restoredAdv = parseNonNegativeDecimal(String(advData.advanceAmount ?? '0'))
+        balDec = balDec.plus(restoredAdv)
+        nextCustomerAdvBal = balDec.toFixed(2)
+        detailNotes.push(
+          `Reverted advance booking ${advData.id} to active and restored Rs.${restoredAdv.toFixed(2)} to customer ${customerId} advanceBalance`,
+        )
+      }
+
+      if (creditStatus.totalPaid.gt(0)) {
+        const installmentCount = bill.creditPayments?.length ?? 0
+        detailNotes.push(
+          `Reversed paid amount Rs.${creditStatus.totalPaid.toFixed(2)} (${installmentCount} credit installment(s))`,
+        )
+      }
+
+      if (billExcessAdvanceDec.gt(0)) {
+        balDec = Decimal.max(0, balDec.minus(billExcessAdvanceDec))
+        nextCustomerAdvBal = balDec.toFixed(2)
+        detailNotes.push(
+          `Subtracted excessAdvanceAmount Rs.${billExcessAdvanceDec.toFixed(2)} from customer ${customerId} advanceBalance`,
+        )
+      }
+    }
+
     const auditId = generateId('audit')
     const auditEntry: AuditLogEntry = {
       id: auditId,
       action: 'delete_bill',
       entityType: 'bill',
       entityId: billId,
-      details: `Deleted invoice ${bill.invoiceNumber || billId} (${bill.customerName}, Rs.${bill.grandTotal})`,
+      details: detailNotes.join(' | '),
       performedByUid,
       createdAt: now,
     }
@@ -2015,12 +2208,36 @@ export async function deleteBillTransaction(
         updatedAt: now,
       })
     }
+    for (const missing of missingTiles) {
+      writeAuditLogInTx(tx, firestore, {
+        action: 'stock_restore_missing_tile',
+        entityType: 'tile',
+        entityId: missing.itemId,
+        details: `Skipped stock restoration for missing tile "${missing.itemId}" (delta ${missing.delta}) while deleting bill ${bill.invoiceNumber || billId}`,
+        performedByUid,
+        now,
+      })
+    }
     if (advRef && advData && advData.status === 'converted') {
       tx.set(
         advRef,
         stripUndefined({
           status: 'active',
           finalBillId: null,
+          updatedAt: now,
+        }),
+        { merge: true },
+      )
+    }
+    if (nextCustomerAdvBal !== null) {
+      tx.set(
+        custRef,
+        stripUndefined({
+          id: customerId,
+          name: bill.customerName?.trim() || 'Walk-in Customer',
+          phone: bill.customerPhone?.trim() || '',
+          villageSite: bill.villageSite?.trim() || undefined,
+          advanceBalance: nextCustomerAdvBal,
           updatedAt: now,
         }),
         { merge: true },
@@ -2146,6 +2363,13 @@ export async function logReturnTransaction(
         createdByUid: auth?.currentUser?.uid ?? null,
       }),
     )
+    writeAuditLogInTx(tx, firestore, {
+      action: 'return_recorded',
+      entityType: 'return',
+      entityId: docId,
+      details: `Recorded return of ${rec.boxesReturned} boxes (${rec.tileDesignName}, Rs.${rec.amountReturnedTotal}, reason: ${rec.reason || 'n/a'})${rec.linkedBillId ? ` on bill ${rec.linkedBillId}` : ''}`,
+      now,
+    })
 
     return savedReturn
   })
@@ -2175,8 +2399,8 @@ export async function logCreditPaymentTransaction(
   if (!isValidIsoDate(paymentInput.date)) {
     throw new Error(`Invalid payment date "${paymentInput.date}". Expected YYYY-MM-DD.`)
   }
-  const payDec = new Decimal(paymentInput.amount || 0)
-  if (!payDec.isFinite() || payDec.lte(0)) {
+  const payDec = requireNonNegativeDecimal(paymentInput.amount, 'paymentAmount')
+  if (payDec.lte(0)) {
     throw new Error('Payment amount must be greater than zero.')
   }
 
@@ -2215,28 +2439,40 @@ export async function logCreditPaymentTransaction(
         : existingPayments,
     }
 
-    if (overpayment.gt(0) && paymentInput.customerId) {
-      const custRef = doc(firestore, 'customers', paymentInput.customerId)
+    const targetCustomerId =
+      (paymentInput.customerId && paymentInput.customerId.trim()) ||
+      (bill.customerId && bill.customerId.trim()) ||
+      normalizeCustomerDocId(bill.customerName, bill.customerPhone)
+
+    if (overpayment.gt(0)) {
+      const custRef = doc(firestore, 'customers', targetCustomerId)
       const custSnap = await tx.get(custRef)
       const currentAdvance = custSnap.exists()
-        ? new Decimal(String(custSnap.data().advanceBalance ?? '0'))
+        ? parseNonNegativeDecimal(String(custSnap.data().advanceBalance ?? '0'))
         : new Decimal(0)
       const nextAdvance = currentAdvance.plus(overpayment).toFixed(2)
       tx.set(
         custRef,
-        {
-          id: paymentInput.customerId,
-          name: bill.customerName,
-          phone: bill.customerPhone,
-          villageSite: bill.villageSite,
+        stripUndefined({
+          id: targetCustomerId,
+          name: bill.customerName?.trim() || 'Walk-in Customer',
+          phone: bill.customerPhone?.trim() || '',
+          villageSite: bill.villageSite?.trim() || undefined,
           advanceBalance: nextAdvance,
           updatedAt: now,
-        },
+        }),
         { merge: true },
       )
     }
 
     tx.set(billRef, stripUndefined(updatedBill))
+    writeAuditLogInTx(tx, firestore, {
+      action: 'credit_payment_recorded',
+      entityType: 'bill',
+      entityId: billId,
+      details: `Recorded ${paymentInput.mode} credit payment Rs.${payDec.toFixed(2)} on ${bill.invoiceNumber || billId} (applied Rs.${applied.toFixed(2)}, overpayment Rs.${overpayment.toFixed(2)} to ${targetCustomerId})`,
+      now,
+    })
     return { bill: updatedBill, advanceAdded: overpayment.toFixed(2) }
   })
 }
@@ -2569,10 +2805,10 @@ export async function deleteBillFromFirestore(
 ): Promise<void> {
   if (!isFirebaseConfigured || !db) return
   const firestore = db
-  if (restoreStock && targetBill) {
-    await runTransaction(firestore, async (tx) => {
-      const billRef = doc(firestore, 'bills', billId)
-      const now = new Date().toISOString()
+  await runTransaction(firestore, async (tx) => {
+    const billRef = doc(firestore, 'bills', billId)
+    const now = new Date().toISOString()
+    if (restoreStock && targetBill) {
       const restoreMap = new Map<string, number>()
       for (const line of targetBill.items) {
         if (!line.inventoryItemId) continue
@@ -2595,11 +2831,16 @@ export async function deleteBillFromFirestore(
       for (const upd of tileSnaps) {
         tx.update(upd.ref, { boxesInStock: upd.nextBoxes, boxes: upd.nextBoxes, updatedAt: now })
       }
-      tx.delete(billRef)
+    }
+    tx.delete(billRef)
+    writeAuditLogInTx(tx, firestore, {
+      action: 'legacy_bill_deleted',
+      entityType: 'bill',
+      entityId: billId,
+      details: `Deleted bill ${targetBill?.invoiceNumber || billId} (restoreStock=${restoreStock})`,
+      now,
     })
-  } else {
-    await deleteDoc(doc(firestore, 'bills', billId))
-  }
+  })
 }
 
 export async function deleteReturnFromFirestore(
@@ -2766,14 +3007,33 @@ export async function approveAndFinalizeDraftTransaction(
       stockUpdates.push({ ref: tileRef, nextBoxes: liveBoxes - requiredQty })
     }
 
+    const customerId = normalizeCustomerDocId(draft.customerName, draft.customerPhone)
+    const custRef = doc(firestore, 'customers', customerId)
+    const custSnap = await tx.get(custRef)
+
     const now = new Date().toISOString()
-    const subtotalDec = new Decimal(draft.subtotal || 0)
-    const finalDec = new Decimal(draft.finalTotal || 0)
+    const subtotalDec = requireNonNegativeDecimal(draft.subtotal, 'subtotal')
+    const finalDec = requireNonNegativeDecimal(draft.finalTotal, 'finalTotal')
     const discountDec = Decimal.max(0, subtotalDec.minus(finalDec))
     const totalBoxes =
       draft.totalBoxes > 0
         ? draft.totalBoxes
         : draft.items.reduce((sum, it) => sum + Math.max(0, Math.floor(it.boxes) || 0), 0)
+
+    const grandTotalStr = finalDec.toFixed(2)
+    const paymentSplit = resolvePaymentSplit({
+      paymentMode: draft.paymentMode,
+      grandTotal: grandTotalStr,
+      amountPaidInitial: draft.amountPaidInitial,
+    })
+    const smsMeta = buildSmsMetadata({
+      invoiceNumber,
+      customerName: draft.customerName,
+      customerPhone: draft.customerPhone,
+      grandTotal: grandTotalStr,
+      paymentSplit,
+      billType: 'standard',
+    })
 
     const savedBill: SavedBill = {
       id: billId,
@@ -2783,9 +3043,13 @@ export async function approveAndFinalizeDraftTransaction(
       customerPhone: draft.customerPhone,
       villageSite: draft.villageSite,
       paymentMode: draft.paymentMode,
+      billType: 'standard',
+      customerId,
+      paymentSplit,
+      ...smsMeta,
       items: draft.items.map((it) => {
         const boxes = Math.max(0, Math.floor(it.boxes) || 0)
-        const rateDec = new Decimal(it.ratePerBox || 0)
+        const rateDec = requireNonNegativeDecimal(it.ratePerBox, 'item.ratePerBox')
         return {
           id: it.id,
           label: it.label,
@@ -2794,7 +3058,7 @@ export async function approveAndFinalizeDraftTransaction(
           boxes,
           soldBoxes: boxes,
           returnedBoxes: 0,
-          ratePerBox: it.ratePerBox,
+          ratePerBox: rateDec.toFixed(2),
           lineTotal: rateDec.times(boxes).toFixed(2),
           inventoryItemId: it.inventoryItemId,
         }
@@ -2802,12 +3066,13 @@ export async function approveAndFinalizeDraftTransaction(
       totalBoxes,
       subtotalBeforeDiscount: subtotalDec.toFixed(2),
       discountAmount: discountDec.gt(0) ? discountDec.toFixed(2) : undefined,
-      grandTotal: finalDec.toFixed(2),
+      grandTotal: grandTotalStr,
       amountPaidInitial:
         draft.paymentMode === 'Credit / Balance'
           ? draft.amountPaidInitial || '0'
           : undefined,
       createdAt: now,
+      createdByUid: draft.createdByUid || auth?.currentUser?.uid || undefined,
     }
 
     const cleanNote = ownerNote !== undefined ? ownerNote.trim() || undefined : draft.ownerNote
@@ -2837,6 +3102,20 @@ export async function approveAndFinalizeDraftTransaction(
       })
     }
     tx.set(
+      custRef,
+      stripUndefined({
+        id: customerId,
+        name: draft.customerName?.trim() || 'Walk-in Customer',
+        phone: draft.customerPhone?.trim() || '',
+        villageSite: draft.villageSite?.trim() || undefined,
+        advanceBalance: custSnap.exists()
+          ? String(custSnap.data().advanceBalance ?? '0.00')
+          : '0.00',
+        updatedAt: now,
+      }),
+      { merge: true },
+    )
+    tx.set(
       billRef,
       stripUndefined({
         ...savedBill,
@@ -2844,6 +3123,14 @@ export async function approveAndFinalizeDraftTransaction(
       }),
     )
     tx.set(draftRef, stripUndefined(updatedDraft), { merge: true })
+    writeAuditLogInTx(tx, firestore, {
+      action: 'draft_approved_and_finalized',
+      entityType: 'draftBill',
+      entityId: draft.id,
+      details: `Approved and finalized draft ${draft.id} as invoice ${invoiceNumber} for ${draft.customerName || 'Walk-in'} (Rs.${grandTotalStr})`,
+      performedByUid: auth?.currentUser?.uid || draft.createdByUid,
+      now,
+    })
 
     return { bill: savedBill, draft: updatedDraft }
   })

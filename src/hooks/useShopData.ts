@@ -120,7 +120,7 @@ export function useShopData({
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([])
 
   const seenDraftIdsRef = useRef<Set<string> | null>(null)
-  const expiredPromptCheckedRef = useRef(false)
+  const promptedExpiredIdsRef = useRef<Set<string>>(new Set())
   const isHydratedRef = useRef(false)
   useEffect(() => {
     isHydratedRef.current = true
@@ -206,15 +206,24 @@ export function useShopData({
       onApprovalRules: (rules) => setApprovalRules(rules),
       onAdvanceBookings: (bookings) => {
         setAdvanceBookings(bookings)
-        if (isOwner && !expiredPromptCheckedRef.current) {
-          expiredPromptCheckedRef.current = true
+        if (isOwner && bookings.length > 0) {
           const now = new Date()
           const todayYYYYMMDD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
           const expired = bookings.filter(
-            (b) => b.status === 'active' && b.expiresAt < todayYYYYMMDD,
+            (b) =>
+              b.status === 'active' &&
+              b.expiresAt < todayYYYYMMDD &&
+              !promptedExpiredIdsRef.current.has(b.id),
           )
           if (expired.length > 0) {
-            setExpiredAdvancesPrompt(expired)
+            for (const b of expired) {
+              promptedExpiredIdsRef.current.add(b.id)
+            }
+            setExpiredAdvancesPrompt((prev) => {
+              const existingIds = new Set(prev.map((b) => b.id))
+              const newlyExpired = expired.filter((b) => !existingIds.has(b.id))
+              return newlyExpired.length > 0 ? [...prev, ...newlyExpired] : prev
+            })
           }
         }
       },
@@ -606,7 +615,12 @@ export function useShopData({
   )
 
   const dismissExpiredAdvancesPrompt = useCallback(() => {
-    setExpiredAdvancesPrompt([])
+    setExpiredAdvancesPrompt((prev) => {
+      for (const b of prev) {
+        promptedExpiredIdsRef.current.add(b.id)
+      }
+      return []
+    })
   }, [])
 
   const releaseAllExpiredAdvances = useCallback(async () => {
@@ -632,12 +646,22 @@ export function useShopData({
   const handleUpdateNextInvoiceSerial = useCallback(
     async (nextSerial: number) => {
       const sanitized = Math.max(1, Math.floor(nextSerial))
+      const prevSerial = nextInvoiceSerial
       setNextInvoiceSerial(sanitized)
       if (isFirebaseConfigured) {
-        await updateNextInvoiceSerial(sanitized)
+        try {
+          await updateNextInvoiceSerial(sanitized)
+        } catch (err) {
+          setNextInvoiceSerial(prevSerial)
+          onSyncErrorRef.current?.(
+            'invoice-serial',
+            err instanceof Error ? err : new Error(String(err)),
+          )
+          throw err
+        }
       }
     },
-    [],
+    [nextInvoiceSerial],
   )
 
   return {
@@ -645,6 +669,8 @@ export function useShopData({
     setInventory,
     savedBills,
     setSavedBills,
+    olderBills,
+    setOlderBills,
     hasMoreBills,
     loadingOlderBills,
     loadOlderBills,

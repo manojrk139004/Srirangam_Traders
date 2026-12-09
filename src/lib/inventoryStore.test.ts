@@ -26,6 +26,7 @@ import {
   type SavedBill,
   validateBillStock,
   validateFullShopBackup,
+  validateFullShopBackupDetailed,
   validateImportedInventory,
 } from './inventoryStore'
 import {
@@ -567,5 +568,250 @@ describe('Factory cost, Net Profit %, bargain distribution & threshold warnings'
     expect(
       updatedInv.find((i) => i.id === 'inv-armani-grey')?.boxes,
     ).toBe(armani.boxes + 1)
+  })
+})
+
+describe('Production Hardening Pass invariants', () => {
+  it('preserves soldBoxes and accumulates returnedBoxes across multiple returns before delete', () => {
+    const inv = createInitialSampleInventory() // Armani starts at 42
+    const afterSale = inv.map((i) =>
+      i.id === 'inv-armani-grey' ? { ...i, boxes: 32 } : i,
+    )
+    const bill: SavedBill = {
+      id: 'ret-inv-1',
+      invoiceNumber: '09-12-2026-1',
+      date: '2026-12-09',
+      customerName: 'Kiran',
+      customerPhone: '9876543210',
+      villageSite: 'Tumkur',
+      paymentMode: 'Cash',
+      items: [
+        {
+          label: 'Hall',
+          tileSize: '2 × 4 ft',
+          tileDesignName: 'Armani Grey Glossy',
+          boxes: 10,
+          ratePerBox: '720.00',
+          lineTotal: '7200.00',
+          inventoryItemId: 'inv-armani-grey',
+        },
+      ],
+      totalBoxes: 10,
+      grandTotal: '7200.00',
+      createdAt: '2026-12-09T10:00:00.000Z',
+    }
+
+    const r1 = applyBillBoxReturn(afterSale, bill, { 0: 3 }, '2026-12-09')
+    expect(r1.updatedBill.items[0].soldBoxes).toBe(10)
+    expect(r1.updatedBill.items[0].returnedBoxes).toBe(3)
+    expect(r1.updatedBill.items[0].boxes).toBe(7)
+    expect(
+      r1.updatedInventory.find((i) => i.id === 'inv-armani-grey')?.boxes,
+    ).toBe(35)
+
+    const r2 = applyBillBoxReturn(
+      r1.updatedInventory,
+      r1.updatedBill,
+      { 0: 2 },
+      '2026-12-09',
+    )
+    expect(r2.updatedBill.items[0].soldBoxes).toBe(10)
+    expect(r2.updatedBill.items[0].returnedBoxes).toBe(5)
+    expect(r2.updatedBill.items[0].boxes).toBe(5)
+    expect(
+      r2.updatedInventory.find((i) => i.id === 'inv-armani-grey')?.boxes,
+    ).toBe(37)
+
+    const restored = restoreInventoryFromBill(
+      r2.updatedInventory,
+      r2.updatedBill,
+    )
+    expect(restored.find((i) => i.id === 'inv-armani-grey')?.boxes).toBe(42)
+  })
+
+  it('preserves all V2 bill fields through normalizeSavedBill and backup restore', () => {
+    const inv = createInitialSampleInventory()
+    const tiers = createDefaultProfitTiers()
+    const v2Bill: SavedBill = {
+      id: 'v2-1',
+      invoiceNumber: '09-12-2026-2',
+      date: '2026-12-09',
+      customerName: 'Anil',
+      customerPhone: '9876543210',
+      villageSite: 'Sira',
+      paymentMode: 'Cash',
+      billType: 'exchange',
+      paymentSplit: {
+        cashPaid: '1000.00',
+        upiPaid: '500.00',
+        creditBalance: '1500.00',
+      },
+      customerId: 'cust-1',
+      returnedItems: [
+        {
+          id: 'ex-1',
+          inventoryItemId: 'inv-armani-grey',
+          tileDesignName: 'Armani Grey Glossy',
+          tileSize: '2 × 4 ft',
+          boxesReturned: 2,
+          ratePerBox: '700.00',
+          lineTotal: '1400.00',
+        },
+      ],
+      returnCreditTotal: '1400.00',
+      newItemsTotal: '4400.00',
+      netPayable: '3000.00',
+      linkedAdvanceId: 'adv-123',
+      excessAdvanceAmount: '200.00',
+      smsSent: true,
+      smsStatus: 'sent',
+      smsSentAt: '2026-12-09T10:05:00.000Z',
+      smsSkippedReason: '',
+      smsTextPreview: 'Thanks for shopping',
+      createdByUid: 'user-owner-1',
+      items: [
+        {
+          id: 'li-1',
+          label: 'Hall',
+          tileSize: '2 × 4 ft',
+          tileDesignName: 'Armani Grey Glossy',
+          boxes: 6,
+          soldBoxes: 6,
+          returnedBoxes: 0,
+          ratePerBox: '733.33',
+          lineTotal: '4400.00',
+          inventoryItemId: 'inv-armani-grey',
+        },
+      ],
+      totalBoxes: 6,
+      grandTotal: '3000.00',
+      createdAt: '2026-12-09T10:00:00.000Z',
+    }
+
+    const backup = createFullShopBackup(inv, [v2Bill], 3, tiers)
+    const restored = validateFullShopBackup(JSON.parse(JSON.stringify(backup)))
+    expect(restored).not.toBeNull()
+    const b = restored!.bills[0]
+    expect(b.billType).toBe('exchange')
+    expect(b.paymentSplit).toEqual(v2Bill.paymentSplit)
+    expect(b.customerId).toBe('cust-1')
+    expect(b.returnedItems).toHaveLength(1)
+    expect(b.returnCreditTotal).toBe('1400.00')
+    expect(b.newItemsTotal).toBe('4400.00')
+    expect(b.netPayable).toBe('3000.00')
+    expect(b.linkedAdvanceId).toBe('adv-123')
+    expect(b.excessAdvanceAmount).toBe('200.00')
+    expect(b.smsSent).toBe(true)
+    expect(b.smsStatus).toBe('sent')
+    expect(b.smsSentAt).toBe('2026-12-09T10:05:00.000Z')
+    expect(b.smsSkippedReason).toBe('')
+    expect(b.smsTextPreview).toBe('Thanks for shopping')
+    expect(b.createdByUid).toBe('user-owner-1')
+  })
+
+  it('includes split-credit bills in FIFO payments, reminders, and box return adjustments', () => {
+    const inv = createInitialSampleInventory()
+    const splitBill: SavedBill = {
+      id: 'split-1',
+      invoiceNumber: '09-12-2026-3',
+      date: '2026-12-09',
+      customerName: 'Mahesh',
+      customerPhone: '+91 98765-43210',
+      villageSite: 'Pavagada',
+      paymentMode: 'Cash',
+      paymentSplit: {
+        cashPaid: '2000.00',
+        upiPaid: '1000.00',
+        creditBalance: '4200.00',
+      },
+      items: [
+        {
+          label: 'Living',
+          tileSize: '2 × 4 ft',
+          tileDesignName: 'Armani Grey Glossy',
+          boxes: 10,
+          ratePerBox: '720.00',
+          lineTotal: '7200.00',
+          inventoryItemId: 'inv-armani-grey',
+        },
+      ],
+      totalBoxes: 10,
+      grandTotal: '7200.00',
+      creditPayments: [],
+      createdAt: '2026-12-09T10:00:00.000Z',
+    }
+
+    const key = normalizeCreditPersonKey('Mahesh', '09876543210')
+    expect(key).toBe('mahesh|9876543210')
+    expect(normalizeCreditPersonKey('Mahesh', '+91 98765-43210')).toBe(key)
+    expect(normalizeCreditPersonKey('Mahesh', '919876543210')).toBe(key)
+    expect(normalizeCreditPersonKey('Mahesh', '9876543210')).toBe(key)
+
+    const paid = applyCustomerCreditPayment(
+      [splitBill],
+      key,
+      '1200',
+      '2026-12-10',
+      'UPI',
+    )
+    expect(getBillCreditStatus(paid[0]).pending.toFixed(2)).toBe('3000.00')
+
+    const reminded = markCustomerCreditReminded(paid, key, '2026-12-11')
+    expect(reminded[0].lastReminderDate).toBe('2026-12-11')
+
+    // Return 7 boxes (value 5040) -> grandTotal drops from 7200 to 2160 (< totalPaid 4200)
+    const ret = applyBillBoxReturn(inv, reminded[0], { 0: 7 }, '2026-12-12')
+    expect(ret.preview.refundDueToCustomer.toFixed(2)).toBe('2040.00')
+    expect(getBillCreditStatus(ret.updatedBill).pending.toFixed(2)).toBe('0.00')
+    expect(ret.updatedBill.paymentSplit?.creditBalance).toBe('0.00')
+  })
+
+  it('strips commas and clamps upward bargain overrides in evaluateBillProfit', () => {
+    const inv = createInitialSampleInventory()
+    const tiers = createDefaultProfitTiers()
+    const lines = [
+      {
+        id: 'l1',
+        label: 'Living',
+        tileSize: '2 × 4 ft',
+        boxes: 10,
+        inventoryItemId: 'inv-armani-grey',
+        tileDesignQuery: 'Armani Grey Glossy',
+        ratePerBox: '720',
+      },
+    ]
+
+    const commaRes = evaluateBillProfit(lines, inv, tiers, '6,800')
+    expect(commaRes.finalTotal.toFixed(2)).toBe('6800.00')
+    expect(commaRes.bargainDiscount.toFixed(2)).toBe('400.00')
+    expect(commaRes.overallMarginPct?.toFixed(2)).toBe(
+      commaRes.billNetProfitPct?.toFixed(2),
+    )
+
+    const upwardRes = evaluateBillProfit(lines, inv, tiers, '9,000')
+    expect(upwardRes.finalTotal.toFixed(2)).toBe('7200.00')
+    expect(upwardRes.bargainDiscount.toFixed(2)).toBe('0.00')
+  })
+
+  it('quarantines malformed profitTiers, employees, expenses, and customers in backup validation', () => {
+    const inv = createInitialSampleInventory()
+    const tiers = createDefaultProfitTiers()
+    const rawBackup = {
+      ...createFullShopBackup(inv, [], 1, tiers),
+      checksum: undefined,
+      profitTiers: [...tiers, { bad: true }],
+      employees: [{ id: '', name: '' }],
+      expenses: [{ id: 'exp-bad', amount: -10 }],
+      customers: [{ id: 'cust-bad' }],
+    }
+
+    const detailed = validateFullShopBackupDetailed(rawBackup)
+    expect(detailed.backup).not.toBeNull()
+    expect(detailed.quarantine.map((q) => q.collection).sort()).toEqual([
+      'customers',
+      'employees',
+      'expenses',
+      'profitTiers',
+    ])
   })
 })

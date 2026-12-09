@@ -60,12 +60,17 @@ service cloud.firestore {
       );
     }
 
-    // Bills: employee can only read bills they created (or check non-existent doc before create); only owner can update/delete
+    // Bills: employee can only read bills they created (or check non-existent doc before create);
+    // employees can only update items/returns/updatedAt for linked returns; owner has full update/delete
     match /bills/{billId} {
       allow get: if isOwner() || (isEmployee() && (resource == null || resource.data.createdByUid == request.auth.uid));
       allow list: if isOwner() || (isEmployee() && resource.data.createdByUid == request.auth.uid);
       allow create: if isSignedIn();
-      allow update, delete: if isOwner();
+      allow update: if isOwner() || (
+        isEmployee() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returns', 'updatedAt'])
+      );
+      allow delete: if isOwner();
     }
 
     // Returns: employee can only read returns they created (or check non-existent doc before create); only owner can update/delete
@@ -77,14 +82,28 @@ service cloud.firestore {
     }
 
     // Meta counters (e.g., counters.nextInvoiceSerial inside transactions)
+    // Employees may only increment nextInvoiceSerial monotonically; only Owner can reset/overwrite
     match /meta/{docId} {
-      allow read, write: if isSignedIn();
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+      allow update: if isOwner() || (
+        isEmployee() &&
+        docId == 'counters' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextInvoiceSerial', 'updatedAt']) &&
+        request.resource.data.nextInvoiceSerial is int &&
+        request.resource.data.nextInvoiceSerial > resource.data.nextInvoiceSerial
+      );
+      allow delete: if isOwner();
     }
 
-    // Customers: signed-in can read/create; only owner can update/delete
+    // Customers: signed-in can read/create; employees can update allowed profile/advance fields; only owner can delete
     match /customers/{customerId} {
       allow read, create: if isSignedIn();
-      allow update, delete: if isOwner();
+      allow update: if isOwner() || (
+        isEmployee() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone', 'villageSite', 'advanceBalance', 'updatedAt'])
+      );
+      allow delete: if isOwner();
     }
 
     // Advance Bookings / Stock Holds: signed-in counter staff can read/create/update; only owner can delete
