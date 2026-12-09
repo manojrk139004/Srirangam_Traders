@@ -594,6 +594,11 @@ label.field-label {
 input[type='text'],
 input[type='number'],
 input[type='date'],
+input[type='tel'],
+input[type='search'],
+input[type='email'],
+input[type='password'],
+textarea,
 select {
   width: 100%;
   font-family: inherit;
@@ -602,12 +607,13 @@ select {
   background: #fff;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  padding: 9px 12px;
   outline: none;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 
 input:focus,
+textarea:focus,
 select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(200, 90, 50, 0.16);
