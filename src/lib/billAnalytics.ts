@@ -1,5 +1,6 @@
 import Decimal from 'decimal.js'
 import {
+  type AdvanceBooking,
   type EmployeeProfile,
   type EmployeeSalaryHistoryEntry,
   EXPENSE_CATEGORIES,
@@ -11,9 +12,12 @@ import {
   type InventoryItem,
   type PaymentMode,
   type SavedBill,
+  type StockAdjustment,
   type TileReturnRecord,
 } from './inventoryStore'
 import { parseNonNegativeDecimal } from './tileCalculator'
+
+Decimal.set({ precision: 30, rounding: Decimal.ROUND_HALF_UP })
 
 export type ExtendedEmployeeProfile = EmployeeProfile & {
   effectiveFrom?: string
@@ -130,10 +134,67 @@ export interface TilePerformanceRow {
   inventoryItemId: string | null
   name: string
   size: string
+  itemType?: 'tile' | 'general'
+  unitLabel?: string
   boxesSold: number
   revenue: Decimal
   billCount: number
   currentStock: number | null
+}
+
+export function isGeneralHardwareItem(
+  inv: InventoryItem | null | undefined,
+  tileSize?: string,
+): boolean {
+  if (inv?.itemType === 'general') return true
+  if (
+    inv?.category === 'General / Hardware' ||
+    inv?.category === 'Sanitary / Fittings'
+  ) {
+    return true
+  }
+  const normalizedSize = (tileSize || inv?.size || '').trim().toLowerCase()
+  return normalizedSize === 'general'
+}
+
+export function formatBillQuantitySummary(
+  bill: SavedBill,
+  inventory: InventoryItem[],
+): string {
+  const invById = new Map<string, InventoryItem>()
+  const invByName = new Map<string, InventoryItem>()
+  for (const inv of inventory) {
+    invById.set(inv.id, inv)
+    invByName.set(inv.name.trim().toLowerCase(), inv)
+  }
+  let tileBoxes = 0
+  let generalQty = 0
+  const generalUnits = new Set<string>()
+  for (const item of bill.items) {
+    const qty = Math.max(0, item.boxes || 0)
+    const matchedInv =
+      (item.inventoryItemId ? invById.get(item.inventoryItemId) : null) ??
+      invByName.get((item.tileDesignName || '').trim().toLowerCase()) ??
+      null
+    if (isGeneralHardwareItem(matchedInv, item.tileSize)) {
+      generalQty += qty
+      if (matchedInv?.unitLabel) generalUnits.add(matchedInv.unitLabel)
+    } else {
+      tileBoxes += qty
+    }
+  }
+  if (tileBoxes > 0 && generalQty === 0) {
+    return `${tileBoxes} ${tileBoxes === 1 ? 'box' : 'boxes'}`
+  }
+  if (generalQty > 0 && tileBoxes === 0) {
+    const unit =
+      generalUnits.size === 1 ? Array.from(generalUnits)[0] : 'qty'
+    return `${generalQty} ${unit}`
+  }
+  if (tileBoxes > 0 && generalQty > 0) {
+    return `${tileBoxes} boxes + ${generalQty} qty`
+  }
+  return `${bill.totalBoxes} qty`
 }
 
 export interface SizeSalesRow {
@@ -248,6 +309,8 @@ export interface BillAnalyticsReport {
   bestSellingDesign: TilePerformanceRow | null
   topRevenueDesign: TilePerformanceRow | null
   topSellingTiles: TilePerformanceRow[]
+  bestSellingGeneralItem: TilePerformanceRow | null
+  topSellingGeneralItems: TilePerformanceRow[]
   sizeBreakdown: SizeSalesRow[]
 
   deadStockItems: InventoryHealthRow[]
@@ -271,6 +334,15 @@ export interface BillAnalyticsReport {
   yearTotalOverhead: Decimal
   yearPureNetInHand: Decimal
   topVillages: VillageSalesRow[]
+
+  activeAdvancesHeldTotal: Decimal
+  activeAdvancesCount: number
+  damagedBoxesTotal: number
+  damagedCostLossTotal: Decimal
+  monthDamagedBoxes: number
+  monthDamagedCostLoss: Decimal
+  yearDamagedBoxes: number
+  yearDamagedCostLoss: Decimal
 }
 
 const MONTH_SHORT_NAMES = [
@@ -537,7 +609,8 @@ function summarizePeriod(
       }
     }
 
-    if (b.paymentMode !== 'Credit / Balance') {
+    const creditSt = getBillCreditStatus(b)
+    if (!creditSt.isCreditBill) {
       if (billInPeriod) {
         collectedAmount = collectedAmount.plus(grandTotal)
         if (hasProfit) {
@@ -547,7 +620,6 @@ function summarizePeriod(
         }
       }
     } else {
-      const creditSt = getBillCreditStatus(b)
       let countedThisBill = false
 
       if (hasProfit && net!.gt(0)) {
@@ -724,6 +796,37 @@ export function summarizeMonthOperations(
   }
 }
 
+export function summarizeActiveAdvances(
+  advanceBookings: AdvanceBooking[],
+): { activeAdvancesHeldTotal: Decimal; activeAdvancesCount: number } {
+  let activeAdvancesHeldTotal = new Decimal(0)
+  let activeAdvancesCount = 0
+  for (const booking of advanceBookings) {
+    if (booking.status !== 'active') continue
+    activeAdvancesCount += 1
+    activeAdvancesHeldTotal = activeAdvancesHeldTotal.plus(
+      parseNonNegativeDecimal(booking.advanceAmount),
+    )
+  }
+  return { activeAdvancesHeldTotal, activeAdvancesCount }
+}
+
+export function summarizeStockAdjustments(
+  stockAdjustments: StockAdjustment[],
+  datePrefix?: string,
+): { damagedBoxesTotal: number; damagedCostLossTotal: Decimal } {
+  let damagedBoxesTotal = 0
+  let damagedCostLossTotal = new Decimal(0)
+  for (const adj of stockAdjustments) {
+    if (datePrefix && !adj.date.startsWith(datePrefix)) continue
+    damagedBoxesTotal += Math.max(0, adj.damagedBoxes || 0)
+    damagedCostLossTotal = damagedCostLossTotal.plus(
+      parseNonNegativeDecimal(adj.factoryCostLoss),
+    )
+  }
+  return { damagedBoxesTotal, damagedCostLossTotal }
+}
+
 export interface BillAnalyticsOptions {
   referenceDate?: string
   selectedMonth?: string
@@ -732,6 +835,8 @@ export interface BillAnalyticsOptions {
   employees?: EmployeeProfile[]
   expenses?: ExpenseEntry[]
   tileReturns?: TileReturnRecord[]
+  advanceBookings?: AdvanceBooking[]
+  stockAdjustments?: StockAdjustment[]
 }
 
 export function computeBillAnalytics(
@@ -749,6 +854,8 @@ export function computeBillAnalytics(
   const employees = options.employees ?? []
   const expenses = options.expenses ?? []
   const tileReturns = options.tileReturns ?? []
+  const advanceBookings = options.advanceBookings ?? []
+  const stockAdjustments = options.stockAdjustments ?? []
 
   // Available years & months
   const yearSet = new Set<string>([referenceDate.slice(0, 4), selectedYear])
@@ -990,8 +1097,68 @@ export function computeBillAnalytics(
     allTimeRevenue = allTimeRevenue.plus(billAmt)
     allTimeBoxes += bill.totalBoxes || 0
 
-    // Payment mode (split Credit bills into real Cash/UPI received vs still pending Credit!)
-    if (bill.paymentMode !== 'Credit / Balance') {
+    // Payment mode (split Credit bills and paymentSplit bills into real Cash/UPI received vs still pending Credit)
+    if (bill.paymentSplit) {
+      const splitCash = parseNonNegativeDecimal(bill.paymentSplit.cashPaid)
+      const splitUpi = parseNonNegativeDecimal(bill.paymentSplit.upiPaid)
+      const splitCredit = parseNonNegativeDecimal(bill.paymentSplit.creditBalance)
+      const isCredit = bill.paymentMode === 'Credit / Balance' || splitCredit.gt(0)
+
+      if (isCredit) {
+        const creditSt = getBillCreditStatus(bill)
+        const initialCash = Decimal.min(creditSt.initialPaid, splitCash)
+        const initialUpi = Decimal.min(
+          Decimal.max(0, creditSt.initialPaid.minus(initialCash)),
+          splitUpi,
+        )
+        if (initialCash.gt(0)) {
+          const cashBucket = paymentMap.get('Cash')!
+          cashBucket.revenue = cashBucket.revenue.plus(initialCash)
+          paymentMap.set('Cash', cashBucket)
+        }
+        if (initialUpi.gt(0)) {
+          const upiBucket = paymentMap.get('UPI')!
+          upiBucket.revenue = upiBucket.revenue.plus(initialUpi)
+          paymentMap.set('UPI', upiBucket)
+        }
+        for (const cp of bill.creditPayments ?? []) {
+          const cpAmt = parseNonNegativeDecimal(cp.amount)
+          if (cpAmt.lte(0)) continue
+          const cpBucket = paymentMap.get(cp.mode)!
+          cpBucket.revenue = cpBucket.revenue.plus(cpAmt)
+          paymentMap.set(cp.mode, cpBucket)
+        }
+        if (!creditSt.isSettled) {
+          pendingCreditBills.push(bill)
+          totalCreditAmount = totalCreditAmount.plus(creditSt.pending)
+          const crBucket = paymentMap.get('Credit / Balance')!
+          crBucket.billCount += 1
+          crBucket.revenue = crBucket.revenue.plus(creditSt.pending)
+          paymentMap.set('Credit / Balance', crBucket)
+        }
+      } else if (splitCash.gt(0) || splitUpi.gt(0)) {
+        if (splitCash.gt(0)) {
+          const cashBucket = paymentMap.get('Cash')!
+          cashBucket.billCount += 1
+          cashBucket.revenue = cashBucket.revenue.plus(splitCash)
+          paymentMap.set('Cash', cashBucket)
+        }
+        if (splitUpi.gt(0)) {
+          const upiBucket = paymentMap.get('UPI')!
+          upiBucket.billCount += 1
+          upiBucket.revenue = upiBucket.revenue.plus(splitUpi)
+          paymentMap.set('UPI', upiBucket)
+        }
+      } else {
+        const pBucket = paymentMap.get(bill.paymentMode) ?? {
+          billCount: 0,
+          revenue: new Decimal(0),
+        }
+        pBucket.billCount += 1
+        pBucket.revenue = pBucket.revenue.plus(billAmt)
+        paymentMap.set(bill.paymentMode, pBucket)
+      }
+    } else if (bill.paymentMode !== 'Credit / Balance') {
       const pBucket = paymentMap.get(bill.paymentMode) ?? {
         billCount: 0,
         revenue: new Decimal(0),
@@ -1065,6 +1232,12 @@ export function computeBillAnalytics(
         inventoryItemId: matchedInv?.id ?? item.inventoryItemId ?? null,
         name: matchedInv?.name ?? designName,
         size: item.tileSize || matchedInv?.size || '-',
+        itemType: isGeneralHardwareItem(matchedInv, item.tileSize)
+          ? ('general' as const)
+          : ('tile' as const),
+        unitLabel:
+          matchedInv?.unitLabel ||
+          (isGeneralHardwareItem(matchedInv, item.tileSize) ? 'Qty' : 'Boxes'),
         boxesSold: 0,
         revenue: new Decimal(0),
         billIds: new Set<string>(),
@@ -1074,15 +1247,17 @@ export function computeBillAnalytics(
       perf.billIds.add(bill.id)
       tilePerfMap.set(perfKey, perf)
 
-      // Size breakdown
-      const sizeKey = item.tileSize || matchedInv?.size || 'Other'
-      const sBucket = sizeMap.get(sizeKey) ?? {
-        boxesSold: 0,
-        revenue: new Decimal(0),
+      // Size breakdown (tiles only — exclude General / Hardware items)
+      if (!isGeneralHardwareItem(matchedInv, item.tileSize)) {
+        const sizeKey = item.tileSize || matchedInv?.size || 'Other'
+        const sBucket = sizeMap.get(sizeKey) ?? {
+          boxesSold: 0,
+          revenue: new Decimal(0),
+        }
+        sBucket.boxesSold += qty
+        sBucket.revenue = sBucket.revenue.plus(lineAmt)
+        sizeMap.set(sizeKey, sBucket)
       }
-      sBucket.boxesSold += qty
-      sBucket.revenue = sBucket.revenue.plus(lineAmt)
-      sizeMap.set(sizeKey, sBucket)
 
       // Inventory health stats
       if (matchedInv) {
@@ -1168,13 +1343,15 @@ export function computeBillAnalytics(
   )
   const netAllTimeRevenue = allTimeRevenue.minus(totalReturnedAllTime)
 
-  const allTileRows: TilePerformanceRow[] = Array.from(tilePerfMap.values())
+  const allRows: TilePerformanceRow[] = Array.from(tilePerfMap.values())
     .filter((p) => p.boxesSold > 0 || p.revenue.gt(0))
     .map((p) => ({
       key: p.key,
       inventoryItemId: p.inventoryItemId,
       name: p.name,
       size: p.size,
+      itemType: (p as { itemType?: 'tile' | 'general' }).itemType ?? 'tile',
+      unitLabel: (p as { unitLabel?: string }).unitLabel ?? 'Boxes',
       boxesSold: p.boxesSold,
       revenue: p.revenue,
       billCount: p.billIds.size,
@@ -1183,22 +1360,33 @@ export function computeBillAnalytics(
         : null,
     }))
 
-  const byBoxes = [...allTileRows].sort(
+  const tileOnlyRows = allRows.filter((r) => r.itemType !== 'general')
+  const generalOnlyRows = allRows.filter((r) => r.itemType === 'general')
+
+  const byBoxes = [...tileOnlyRows].sort(
     (a, b) =>
       b.boxesSold - a.boxesSold ||
       b.revenue.comparedTo(a.revenue) ||
       a.name.localeCompare(b.name),
   )
-  const byRevenue = [...allTileRows].sort(
+  const byRevenue = [...tileOnlyRows].sort(
     (a, b) =>
       b.revenue.comparedTo(a.revenue) ||
       b.boxesSold - a.boxesSold ||
+      a.name.localeCompare(b.name),
+  )
+  const generalByQty = [...generalOnlyRows].sort(
+    (a, b) =>
+      b.boxesSold - a.boxesSold ||
+      b.revenue.comparedTo(a.revenue) ||
       a.name.localeCompare(b.name),
   )
 
   const bestSellingDesign = byBoxes[0] ?? null
   const topRevenueDesign = byRevenue[0] ?? null
   const topSellingTiles = byBoxes.slice(0, 6)
+  const bestSellingGeneralItem = generalByQty[0] ?? null
+  const topSellingGeneralItems = generalByQty.slice(0, 6)
 
   const sizeBreakdown: SizeSalesRow[] = Array.from(sizeMap.entries())
     .filter(([, s]) => s.boxesSold > 0 || s.revenue.gt(0))
@@ -1347,15 +1535,28 @@ export function computeBillAnalytics(
     .sort((a, b) => b.revenue.comparedTo(a.revenue))
     .slice(0, 6)
 
+  const { activeAdvancesHeldTotal, activeAdvancesCount } =
+    summarizeActiveAdvances(advanceBookings)
+  const { damagedBoxesTotal, damagedCostLossTotal } =
+    summarizeStockAdjustments(stockAdjustments)
+  const {
+    damagedBoxesTotal: monthDamagedBoxes,
+    damagedCostLossTotal: monthDamagedCostLoss,
+  } = summarizeStockAdjustments(stockAdjustments, selectedMonth)
+  const {
+    damagedBoxesTotal: yearDamagedBoxes,
+    damagedCostLossTotal: yearDamagedCostLoss,
+  } = summarizeStockAdjustments(stockAdjustments, `${selectedYear}-`)
+
   const creditSummary = computeCreditLedger(bills, referenceDate)
   const monthOperations = summarizeMonthOperations(
     employees,
     expenses,
     selectedMonth,
   )
-  const monthPureNetInHand = currentMonth.trackedNetProfit.minus(
-    monthOperations.totalOverhead,
-  )
+  const monthPureNetInHand = currentMonth.trackedNetProfit
+    .minus(monthOperations.totalOverhead)
+    .minus(monthDamagedCostLoss)
 
   const refYear = referenceDate.slice(0, 4)
   const refMonthNum = Number(referenceDate.slice(5, 7)) || 12
@@ -1380,7 +1581,9 @@ export function computeBillAnalytics(
       yearTotalOverhead = yearTotalOverhead.plus(mOps.totalOverhead)
     }
   }
-  const yearPureNetInHand = yearSummary.trackedNetProfit.minus(yearTotalOverhead)
+  const yearPureNetInHand = yearSummary.trackedNetProfit
+    .minus(yearTotalOverhead)
+    .minus(yearDamagedCostLoss)
 
   let totalOutstandingLockedMargin = new Decimal(0)
   let outstandingLockedMarginBillCount = 0
@@ -1433,6 +1636,8 @@ export function computeBillAnalytics(
     bestSellingDesign,
     topRevenueDesign,
     topSellingTiles,
+    bestSellingGeneralItem,
+    topSellingGeneralItems,
     sizeBreakdown,
     deadStockItems,
     slowMovingItems,
@@ -1454,5 +1659,13 @@ export function computeBillAnalytics(
     yearTotalOverhead,
     yearPureNetInHand,
     topVillages,
+    activeAdvancesHeldTotal,
+    activeAdvancesCount,
+    damagedBoxesTotal,
+    damagedCostLossTotal,
+    monthDamagedBoxes,
+    monthDamagedCostLoss,
+    yearDamagedBoxes,
+    yearDamagedCostLoss,
   }
 }

@@ -12,11 +12,13 @@ import {
 } from 'lucide-react'
 import { computeBillAnalytics } from '../lib/billAnalytics'
 import {
+  type AdvanceBooking,
   type EmployeeProfile,
   type ExpenseEntry,
   getBillCreditStatus,
   type InventoryItem,
   type SavedBill,
+  type StockAdjustment,
   type TileReturnRecord,
 } from '../lib/inventoryStore'
 import {
@@ -29,11 +31,14 @@ export type AppTabId =
   | 'rooms'
   | 'bathroom'
   | 'billing'
+  | 'advances'
   | 'drafts'
   | 'returns'
   | 'inventory'
   | 'expenses'
   | 'summary'
+  | 'gstTally'
+  | 'houseContracts'
 
 interface HomeTabProps {
   inventory: InventoryItem[]
@@ -41,6 +46,8 @@ interface HomeTabProps {
   employees?: EmployeeProfile[]
   expenses?: ExpenseEntry[]
   tileReturns?: TileReturnRecord[]
+  advanceBookings?: AdvanceBooking[]
+  stockAdjustments?: StockAdjustment[]
   todayDate: string
   pendingDraftsCount?: number
   onNavigate: (tab: AppTabId) => void
@@ -52,6 +59,8 @@ export default function HomeTab({
   employees = [],
   expenses = [],
   tileReturns = [],
+  advanceBookings = [],
+  stockAdjustments = [],
   todayDate,
   pendingDraftsCount = 0,
   onNavigate,
@@ -64,8 +73,19 @@ export default function HomeTab({
         employees,
         expenses,
         tileReturns,
+        advanceBookings,
+        stockAdjustments,
       }),
-    [bills, inventory, todayDate, employees, expenses, tileReturns],
+    [
+      bills,
+      inventory,
+      todayDate,
+      employees,
+      expenses,
+      tileReturns,
+      advanceBookings,
+      stockAdjustments,
+    ],
   )
 
   const totalBoxesInStock = useMemo(
@@ -389,6 +409,27 @@ export default function HomeTab({
                 {report.deadStockItems.length} idle &gt;30d
               </span>
             )}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className="sum-kpi-card home-kpi clickable"
+          onClick={() => onNavigate('advances')}
+        >
+          <div className="sum-kpi-top">
+            <span className="sum-kpi-label">Active Advances Held</span>
+            <Receipt size={16} color="var(--accent)" />
+          </div>
+          <div className="sum-kpi-val mono">
+            {formatINRExactTwoDecimals(report.activeAdvancesHeldTotal)}
+          </div>
+          <div className="sum-kpi-sub mono">
+            {report.activeAdvancesCount} active stock{' '}
+            {report.activeAdvancesCount === 1 ? 'hold' : 'holds'}
+          </div>
+          <div className="sum-kpi-compare">
+            <span>Held liability · Isolated from Gross Sales</span>
           </div>
         </button>
       </section>

@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   BarChart3,
   Bath,
+  BookmarkCheck,
+  Building2,
   Calculator,
   ClipboardCheck,
   Download,
+  FileSpreadsheet,
   Grid2x2,
   Home,
   Layers,
@@ -40,58 +43,43 @@ import {
   addReturnedBoxesToInventory,
   applyCustomerCreditPayment,
   type BillLineItem,
-  BILLS_STORAGE_KEY,
   buildBillItemsFromRoomSummary,
   buildMultiBathroomAndRoomsBillItems,
   createFullShopBackup,
   createSampleInventorySeed,
   deductInventoryStock,
   type EmployeeProfile,
-  EMPLOYEES_STORAGE_KEY,
   type ExpenseEntry,
-  EXPENSES_STORAGE_KEY,
-  INVOICE_SEQ_STORAGE_KEY,
   type InventoryItem,
-  INVENTORY_STORAGE_KEY,
-  loadEmployees,
-  loadExpenses,
-  loadInventory,
-  loadNextInvoiceSerial,
-  loadProfitTiers,
-  loadSavedBills,
-  loadTileReturns,
   markCustomerCreditReminded,
   type ProfitThresholdTier,
-  PROFIT_TIERS_STORAGE_KEY,
   restoreInventoryFromBill,
   reverseReturnedBoxesFromInventory,
-  saveBills,
   type SavedBill,
-  saveEmployees,
-  saveExpenses,
-  saveInventory,
-  saveNextInvoiceSerial,
-  saveProfitTiers,
-  saveTileReturns,
   type TileReturnRecord,
-  TILE_RETURNS_STORAGE_KEY,
   validateFullShopBackup,
 } from './lib/inventoryStore'
-import BathroomConceptCalculator, {
-  type BathroomSelectionSignal,
-  type CalculatedBathroomPayload,
-  type LinkedBathroomSpec,
+import type {
+  BathroomSelectionSignal,
+  CalculatedBathroomPayload,
+  LinkedBathroomSpec,
 } from './components/BathroomConceptCalculator'
 import BillingTab, { type BillingHeader } from './components/BillingTab'
-import BillSummaryTab from './components/BillSummaryTab'
-import ExpensesTab from './components/ExpensesTab'
+import GstTallyTab from './components/GstTallyTab'
 import HomeTab, { type AppTabId } from './components/HomeTab'
-import ReturnsTab from './components/ReturnsTab'
+import HouseContractsTab from './components/HouseContractsTab'
 import StockInventoryTab from './components/StockInventoryTab'
 import ApprovalRulesCard from './components/ApprovalRulesCard'
 import DraftsApprovalsTab from './components/DraftsApprovalsTab'
+
+const AdvancesTab = lazy(() => import('./components/AdvancesTab'))
+const BathroomConceptCalculator = lazy(
+  () => import('./components/BathroomConceptCalculator'),
+)
+const BillSummaryTab = lazy(() => import('./components/BillSummaryTab'))
+const ExpensesTab = lazy(() => import('./components/ExpensesTab'))
+const ReturnsTab = lazy(() => import('./components/ReturnsTab'))
 import {
-  DEFAULT_APPROVAL_RULES,
   evaluateDraftApprovalRequirements,
   type ApprovalRules,
   type DraftBillRecord,
@@ -102,14 +90,13 @@ import {
   approveAndFinalizeDraftTransaction,
   confirmBillTransaction,
   deleteBillFromFirestore,
+  deleteBillTransaction,
   deleteDraftBillFromFirestore,
   deleteReturnFromFirestore,
   loadSampleDataToFirestore,
   logReturnTransaction,
-  migrateLocalStorageToFirestoreOnce,
   saveApprovalRulesToFirestore,
   saveDraftBillToFirestore,
-  subscribeShopData,
   syncBillUpdateToFirestore,
   syncEmployeesToFirestore,
   syncExpensesToFirestore,
@@ -117,11 +104,7 @@ import {
   syncProfitTiersToFirestore,
   updateDraftBillStatusInFirestore,
 } from './lib/firestoreSync'
-import {
-  listenForegroundOwnerNotifications,
-  registerOwnerNotifications,
-  type OwnerNotificationToast,
-} from './lib/notifications'
+import { type OwnerToastPayload, useShopData } from './hooks/useShopData'
 
 function todayISO(): string {
   const now = new Date()
@@ -154,6 +137,7 @@ const EMPLOYEE_ALLOWED_TABS: readonly AppTabId[] = [
   'rooms',
   'bathroom',
   'billing',
+  'advances',
   'drafts',
   'returns',
   'inventory',
@@ -194,26 +178,6 @@ export default function App() {
     Record<string, SizeBillingConfig>
   >({})
 
-  // Offline Stock Inventory & Bills (localStorage)
-  const [inventory, setInventory] = useState<InventoryItem[]>(() =>
-    loadInventory(),
-  )
-  const [savedBills, setSavedBills] = useState<SavedBill[]>(() =>
-    loadSavedBills(),
-  )
-  const [nextInvoiceSerial, setNextInvoiceSerial] = useState<number>(() =>
-    loadNextInvoiceSerial(),
-  )
-  const [profitTiers, setProfitTiers] = useState<ProfitThresholdTier[]>(() =>
-    loadProfitTiers(),
-  )
-  const [tileReturns, setTileReturns] = useState<TileReturnRecord[]>(() =>
-    loadTileReturns(),
-  )
-  const [employees, setEmployees] = useState<EmployeeProfile[]>(() =>
-    loadEmployees(),
-  )
-  const [expenses, setExpenses] = useState<ExpenseEntry[]>(() => loadExpenses())
   const [billItems, setBillItems] = useState<BillLineItem[]>([])
   const [billHeader, setBillHeader] = useState<BillingHeader>(() => ({
     date: todayISO(),
@@ -235,122 +199,62 @@ export default function App() {
   )
   const [pendingDeleteBill, setPendingDeleteBill] =
     useState<PendingDeleteBill | null>(null)
-  const [ownerToasts, setOwnerToasts] = useState<
-    Array<OwnerNotificationToast & { id: string }>
-  >([])
-  const [approvalRules, setApprovalRules] = useState<ApprovalRules>(
-    DEFAULT_APPROVAL_RULES,
-  )
-  const [draftBills, setDraftBills] = useState<DraftBillRecord[]>([])
+  const [ownerToasts, setOwnerToasts] = useState<OwnerToastPayload[]>([])
   const [estimatorData, setEstimatorData] =
     useState<EstimatorSnapshotData | null>(null)
   const [editingDraft, setEditingDraft] = useState<DraftBillRecord | null>(null)
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
-  const seenDraftIdsRef = useRef<Set<string> | null>(null)
   const fullBackupInputRef = useRef<HTMLInputElement | null>(null)
 
-  // Hydration guard: prevent any save/sync before initial state hydration completes
-  const isHydratedRef = useRef(false)
-  useEffect(() => {
-    isHydratedRef.current = true
-  }, [])
-
-  // Real-time Firestore sync + one-time localStorage migration when Firebase is configured
-  useEffect(() => {
-    if (!isFirebaseConfigured || !user || !role) return
-    void migrateLocalStorageToFirestoreOnce()
-
-    let pricingMap: Record<string, { factoryRate?: string; defaultRate?: string }> = {}
-    const mergePricing = (items: InventoryItem[]): InventoryItem[] =>
-      items.map((item) => {
-        const pricing = pricingMap[item.id]
-        if (!pricing) return item
-        return {
-          ...item,
-          factoryRate: pricing.factoryRate ?? item.factoryRate,
-          defaultRate: pricing.defaultRate ?? item.defaultRate,
-        }
-      })
-
-    const unsub = subscribeShopData(role, {
-      onInventoryPublic: (items) => {
-        setInventory(mergePricing(items))
-      },
-      onTilesPricing: (pricing) => {
-        pricingMap = pricing
-        setInventory((prev) => mergePricing(prev))
-      },
-      onBills: (bills) => setSavedBills(bills),
-      onReturns: (returns) => setTileReturns(returns),
-      onCounters: (counters) => {
-        if (typeof counters.nextInvoiceSerial === 'number' && counters.nextInvoiceSerial >= 1) {
-          setNextInvoiceSerial(counters.nextInvoiceSerial)
-        }
-      },
-      onExpenses: (exps) => setExpenses(exps),
-      onEmployees: (emps) => setEmployees(emps),
-      onSettings: (settings) => {
-        if (Array.isArray(settings.profitTiers)) {
-          setProfitTiers(settings.profitTiers)
-        }
-      },
-      onApprovalRules: (rules) => {
-        setApprovalRules(rules)
-      },
-      onDraftBills: (drafts) => {
-        setDraftBills(drafts)
-        if (isOwner) {
-          if (seenDraftIdsRef.current === null) {
-            seenDraftIdsRef.current = new Set(drafts.map((d) => d.id))
-          } else {
-            for (const d of drafts) {
-              if (
-                !seenDraftIdsRef.current.has(d.id) &&
-                (d.status === 'pending_approval' || d.status === 'draft')
-              ) {
-                seenDraftIdsRef.current.add(d.id)
-                const toastId = `draft-${d.id}-${Date.now()}`
-                setOwnerToasts((prev) =>
-                  [
-                    {
-                      id: toastId,
-                      title: d.requiresOwnerApproval
-                        ? 'Approval Needed'
-                        : 'New Bill Draft',
-                      body: `${d.createdByName || 'Staff'} saved ${d.totalBoxes} boxes for ${d.customerName || 'Customer'}`,
-                    },
-                    ...prev,
-                  ].slice(0, 4),
-                )
-                window.setTimeout(() => {
-                  setOwnerToasts((prev) => prev.filter((t) => t.id !== toastId))
-                }, 7000)
-              }
-            }
-          }
-        }
-      },
-      onError: (scope, err) => {
-        showBackupMsg('err', `Cloud sync error (${scope}): ${err.message}`)
-      },
-    })
-
-    return () => unsub()
-  }, [user, role])
-
-  // Instant Owner FCM Push Notifications & In-App Toast Banner
-  useEffect(() => {
-    if (!isFirebaseConfigured || !isOwner || !user?.uid) return
-    void registerOwnerNotifications(user.uid, 'owner')
-    const unsub = listenForegroundOwnerNotifications((toast) => {
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-      setOwnerToasts((prev) => [{ ...toast, id }, ...prev].slice(0, 4))
+  const {
+    inventory,
+    setInventory,
+    savedBills,
+    setSavedBills,
+    hasMoreBills,
+    loadingOlderBills,
+    loadOlderBills,
+    nextInvoiceSerial,
+    setNextInvoiceSerial,
+    profitTiers,
+    setProfitTiers,
+    tileReturns,
+    setTileReturns,
+    employees,
+    setEmployees,
+    expenses,
+    setExpenses,
+    approvalRules,
+    setApprovalRules,
+    draftBills,
+    setDraftBills,
+    advanceBookings,
+    expiredAdvancesPrompt,
+    releasingExpiredAdvances,
+    dismissExpiredAdvancesPrompt,
+    releaseAllExpiredAdvances,
+    stockAdjustments,
+    handleCreateAdvanceBooking,
+    handleUpdateAdvanceBooking,
+    handleReleaseAdvanceBooking,
+    handleConvertAdvanceToBill,
+    handleConfirmExchangeBill,
+    handleLogDamagedStock,
+    handleUpdateNextInvoiceSerial,
+  } = useShopData({
+    user,
+    role,
+    isOwner,
+    onSyncError: (scope, err) => {
+      showBackupMsg('err', `Cloud sync error (${scope}): ${err.message}`)
+    },
+    onNewDraftToast: (toast) => {
+      setOwnerToasts((prev) => [toast, ...prev].slice(0, 4))
       window.setTimeout(() => {
-        setOwnerToasts((prev) => prev.filter((t) => t.id !== id))
+        setOwnerToasts((prev) => prev.filter((t) => t.id !== toast.id))
       }, 7000)
-    })
-    return () => unsub()
-  }, [isOwner, user?.uid])
+    },
+  })
 
   // Enforce RBAC tab restriction for Employee mode
   useEffect(() => {
@@ -358,75 +262,6 @@ export default function App() {
       setActiveTab('billing')
     }
   }, [isEmployee, activeTab])
-
-  useEffect(() => {
-    if (!isHydratedRef.current) return
-    saveInventory(inventory)
-  }, [inventory])
-
-  useEffect(() => {
-    if (!isHydratedRef.current) return
-    saveBills(savedBills)
-  }, [savedBills])
-
-  useEffect(() => {
-    if (!isHydratedRef.current) return
-    saveNextInvoiceSerial(nextInvoiceSerial)
-  }, [nextInvoiceSerial])
-
-  useEffect(() => {
-    if (!isHydratedRef.current) return
-    saveProfitTiers(profitTiers)
-  }, [profitTiers])
-
-  useEffect(() => {
-    if (!isHydratedRef.current) return
-    saveTileReturns(tileReturns)
-  }, [tileReturns])
-
-  useEffect(() => {
-    if (!isHydratedRef.current) return
-    saveEmployees(employees)
-  }, [employees])
-
-  useEffect(() => {
-    if (!isHydratedRef.current) return
-    saveExpenses(expenses)
-  }, [expenses])
-
-  useEffect(() => {
-    function handleStorageSync(event: StorageEvent) {
-      if (event.storageArea && event.storageArea !== window.localStorage) return
-      switch (event.key) {
-        case INVENTORY_STORAGE_KEY:
-          setInventory(loadInventory())
-          break
-        case BILLS_STORAGE_KEY:
-          setSavedBills(loadSavedBills())
-          break
-        case INVOICE_SEQ_STORAGE_KEY:
-          setNextInvoiceSerial(loadNextInvoiceSerial())
-          break
-        case PROFIT_TIERS_STORAGE_KEY:
-          setProfitTiers(loadProfitTiers())
-          break
-        case TILE_RETURNS_STORAGE_KEY:
-          setTileReturns(loadTileReturns())
-          break
-        case EMPLOYEES_STORAGE_KEY:
-          setEmployees(loadEmployees())
-          break
-        case EXPENSES_STORAGE_KEY:
-          setExpenses(loadExpenses())
-          break
-        default:
-          break
-      }
-    }
-
-    window.addEventListener('storage', handleStorageSync)
-    return () => window.removeEventListener('storage', handleStorageSync)
-  }, [])
 
   // Optional custom tile form state
   const [showCustomForm, setShowCustomForm] = useState(false)
@@ -699,6 +534,8 @@ export default function App() {
   }
 
   function handleConfirmBill(bill: SavedBill) {
+    const prevInventory = inventory
+    const prevSerial = nextInvoiceSerial
     setInventory((prev) => deductInventoryStock(prev, billItems))
     setSavedBills((prev) => [bill, ...prev])
     setNextInvoiceSerial((s) => s + 1)
@@ -707,9 +544,12 @@ export default function App() {
     setEditingDraft(null)
     if (isFirebaseConfigured) {
       void confirmBillTransaction({ bill }).catch((err) => {
+        setInventory(prevInventory)
+        setSavedBills((prev) => prev.filter((b) => b.id !== bill.id))
+        setNextInvoiceSerial(prevSerial)
         showBackupMsg(
           'err',
-          `Cloud sync failed for Invoice ${bill.invoiceNumber}: ${err instanceof Error ? err.message : String(err)}`,
+          `Cloud sync failed for Invoice ${bill.invoiceNumber} (reverted local state): ${err instanceof Error ? err.message : String(err)}`,
         )
       })
     }
@@ -722,7 +562,10 @@ export default function App() {
     }
     setSavedBills((prev) => prev.filter((b) => b.id !== billId))
     if (isFirebaseConfigured) {
-      void deleteBillFromFirestore(billId, restoreStock, target).catch((err) => {
+      const deletePromise = restoreStock
+        ? deleteBillTransaction(billId, user?.uid ?? 'owner')
+        : deleteBillFromFirestore(billId, restoreStock, target)
+      void deletePromise.catch((err) => {
         showBackupMsg(
           'err',
           `Failed to delete bill in cloud: ${err instanceof Error ? err.message : String(err)}`,
@@ -1461,6 +1304,19 @@ export default function App() {
           </button>
           <button
             type="button"
+            className={`mode-tab ${activeTab === 'advances' ? 'active' : ''}`}
+            onClick={() => setActiveTab('advances')}
+          >
+            <BookmarkCheck size={16} />
+            Advances
+            {advanceBookings.filter((b) => b.status === 'active').length > 0 && (
+              <span className="mode-tab-badge">
+                {advanceBookings.filter((b) => b.status === 'active').length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             className={`mode-tab ${activeTab === 'drafts' ? 'active' : ''}`}
             onClick={() => setActiveTab('drafts')}
           >
@@ -1509,7 +1365,106 @@ export default function App() {
               Summary
             </button>
           )}
+          {isOwner && (
+            <button
+              type="button"
+              className={`mode-tab ${activeTab === 'gstTally' ? 'active' : ''}`}
+              onClick={() => setActiveTab('gstTally')}
+            >
+              <FileSpreadsheet size={16} />
+              GST Tally
+            </button>
+          )}
+          {isOwner && (
+            <button
+              type="button"
+              className={`mode-tab ${activeTab === 'houseContracts' ? 'active' : ''}`}
+              onClick={() => setActiveTab('houseContracts')}
+            >
+              <Building2 size={16} />
+              House Contracts
+            </button>
+          )}
         </nav>
+
+        {isOwner && expiredAdvancesPrompt.length > 0 && (
+          <div
+            className="inv-banner no-print"
+            role="alert"
+            style={{
+              marginBottom: 18,
+              background: '#fffbeb',
+              borderColor: '#f59e0b',
+              color: '#78350f',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <strong>
+                {expiredAdvancesPrompt.length} advance hold
+                {expiredAdvancesPrompt.length === 1 ? '' : 's'} expired
+              </strong>{' '}
+              — release locked boxes back to stock now? (
+              {expiredAdvancesPrompt
+                .slice(0, 3)
+                .map((b) => `${b.customerName} (${b.expiresAt})`)
+                .join(', ')}
+              {expiredAdvancesPrompt.length > 3
+                ? ` +${expiredAdvancesPrompt.length - 3} more`
+                : ''}
+              )
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                disabled={releasingExpiredAdvances}
+                onClick={() => {
+                  void releaseAllExpiredAdvances()
+                    .then((count) => {
+                      if (count > 0) {
+                        showBackupMsg(
+                          'ok',
+                          `Released ${count} expired advance hold${count === 1 ? '' : 's'} and restored locked boxes to stock.`,
+                        )
+                      }
+                    })
+                    .catch((err) => {
+                      showBackupMsg(
+                        'err',
+                        `Failed to release expired advance holds: ${err instanceof Error ? err.message : String(err)}`,
+                      )
+                    })
+                }}
+              >
+                {releasingExpiredAdvances
+                  ? 'Releasing...'
+                  : 'Release All Expired Locks'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-light btn-xs"
+                onClick={() => {
+                  dismissExpiredAdvancesPrompt()
+                  setActiveTab('advances')
+                }}
+              >
+                Review / Extend
+              </button>
+              <button
+                type="button"
+                className="btn btn-light btn-xs"
+                onClick={dismissExpiredAdvancesPrompt}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {backupBanner && (
           <div
@@ -1569,6 +1524,8 @@ export default function App() {
               employees={employees}
               expenses={expenses}
               tileReturns={tileReturns}
+              advanceBookings={advanceBookings}
+              stockAdjustments={stockAdjustments}
               todayDate={todayISO()}
               pendingDraftsCount={pendingDraftsCount}
               onNavigate={(tab) => {
@@ -2111,12 +2068,14 @@ export default function App() {
         )}
 
         <div style={{ display: activeTab === 'bathroom' ? 'block' : 'none' }}>
-          <BathroomConceptCalculator
-            linkedBathrooms={linkedBathrooms}
-            otherRoomsCount={otherRoomsCount}
-            selectionSignal={bathSelectionSignal}
-            onProceedToBilling={handleProceedFromBathroom}
-          />
+          <Suspense fallback={<div className="card" style={{ padding: 24, textAlign: 'center' }}>Loading Bathroom Calculator...</div>}>
+            <BathroomConceptCalculator
+              linkedBathrooms={linkedBathrooms}
+              otherRoomsCount={otherRoomsCount}
+              selectionSignal={bathSelectionSignal}
+              onProceedToBilling={handleProceedFromBathroom}
+            />
+          </Suspense>
         </div>
 
         {activeTab === 'billing' && (
@@ -2138,12 +2097,32 @@ export default function App() {
             carryOverNote={carryOverNote}
             todayDate={todayISO()}
             isEmployeeMode={isEmployee}
+            userRole={role ?? (isOwner ? 'owner' : 'employee')}
+            onUpdateNextInvoiceSerial={handleUpdateNextInvoiceSerial}
+            hasMoreBills={hasMoreBills}
+            loadingOlderBills={loadingOlderBills}
+            onLoadOlderBills={loadOlderBills}
             approvalRules={approvalRules}
             estimatorData={estimatorData}
             editingDraft={editingDraft}
             onSaveDraftBill={handleSaveDraftBill}
             onClearEditingDraft={() => setEditingDraft(null)}
           />
+        )}
+
+        {activeTab === 'advances' && (
+          <Suspense fallback={<div className="card" style={{ padding: 24, textAlign: 'center' }}>Loading Advances...</div>}>
+            <AdvancesTab
+              inventory={inventory}
+              advanceBookings={advanceBookings}
+              currentUid={user?.uid ?? 'local-user'}
+              userRole={role ?? (isOwner ? 'owner' : 'employee')}
+              onCreateBooking={handleCreateAdvanceBooking}
+              onUpdateBooking={handleUpdateAdvanceBooking}
+              onReleaseBooking={handleReleaseAdvanceBooking}
+              onConvertBooking={handleConvertAdvanceToBill}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'drafts' && (
@@ -2163,15 +2142,18 @@ export default function App() {
         )}
 
         {activeTab === 'returns' && (
-          <ReturnsTab
-            inventory={inventory}
-            tileReturns={tileReturns}
-            savedBills={savedBills}
-            todayDate={todayISO()}
-            onRecordReturn={handleRecordStandaloneReturn}
-            onDeleteReturn={handleDeleteStandaloneReturn}
-            isEmployeeMode={isEmployee}
-          />
+          <Suspense fallback={<div className="card" style={{ padding: 24, textAlign: 'center' }}>Loading Returns &amp; Exchange...</div>}>
+            <ReturnsTab
+              inventory={inventory}
+              tileReturns={tileReturns}
+              savedBills={savedBills}
+              todayDate={todayISO()}
+              onRecordReturn={handleRecordStandaloneReturn}
+              onDeleteReturn={handleDeleteStandaloneReturn}
+              onConfirmExchange={handleConfirmExchangeBill}
+              isEmployeeMode={isEmployee}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'inventory' && (
@@ -2180,34 +2162,47 @@ export default function App() {
             onChangeInventory={handleChangeInventory}
             savedBills={savedBills}
             isEmployeeMode={isEmployee}
+            onLogDamagedStock={handleLogDamagedStock}
+            stockAdjustments={stockAdjustments}
+            advanceBookings={advanceBookings}
           />
         )}
 
         {isOwner && activeTab === 'expenses' && (
-          <ExpensesTab
-            employees={employees}
-            onChangeEmployees={handleChangeEmployees}
-            expenses={expenses}
-            onChangeExpenses={handleChangeExpenses}
-            bills={ownerEnrichedBills}
-            inventory={inventory}
-            tileReturns={tileReturns}
-            todayDate={todayISO()}
-          />
+          <Suspense fallback={<div className="card" style={{ padding: 24, textAlign: 'center' }}>Loading Expenses...</div>}>
+            <ExpensesTab
+              employees={employees}
+              onChangeEmployees={handleChangeEmployees}
+              expenses={expenses}
+              onChangeExpenses={handleChangeExpenses}
+              bills={ownerEnrichedBills}
+              inventory={inventory}
+              tileReturns={tileReturns}
+              todayDate={todayISO()}
+            />
+          </Suspense>
         )}
 
         {isOwner && activeTab === 'summary' && (
-          <BillSummaryTab
-            bills={ownerEnrichedBills}
-            inventory={inventory}
-            employees={employees}
-            expenses={expenses}
-            tileReturns={tileReturns}
-            todayDate={todayISO()}
-            onRecordCreditPayment={handleRecordCreditPayment}
-            onMarkCreditReminded={handleMarkCreditReminded}
-          />
+          <Suspense fallback={<div className="card" style={{ padding: 24, textAlign: 'center' }}>Loading Summary...</div>}>
+            <BillSummaryTab
+              bills={ownerEnrichedBills}
+              inventory={inventory}
+              employees={employees}
+              expenses={expenses}
+              tileReturns={tileReturns}
+              advanceBookings={advanceBookings}
+              stockAdjustments={stockAdjustments}
+              todayDate={todayISO()}
+              onRecordCreditPayment={handleRecordCreditPayment}
+              onMarkCreditReminded={handleMarkCreditReminded}
+            />
+          </Suspense>
         )}
+
+        {isOwner && activeTab === 'gstTally' && <GstTallyTab />}
+
+        {isOwner && activeTab === 'houseContracts' && <HouseContractsTab />}
       </div>
 
       {/* Owner In-App Push Notification Toasts */}
@@ -2443,6 +2438,39 @@ export default function App() {
               >
                 <Users size={18} />
                 <span>Expenses</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-more-item ${activeTab === 'advances' ? 'active' : ''}`}
+                onClick={() => {
+                  setActiveTab('advances')
+                  setMobileMoreOpen(false)
+                }}
+              >
+                <BookmarkCheck size={18} />
+                <span>Advances</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-more-item ${activeTab === 'gstTally' ? 'active' : ''}`}
+                onClick={() => {
+                  setActiveTab('gstTally')
+                  setMobileMoreOpen(false)
+                }}
+              >
+                <FileSpreadsheet size={18} />
+                <span>GST Tally</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-more-item ${activeTab === 'houseContracts' ? 'active' : ''}`}
+                onClick={() => {
+                  setActiveTab('houseContracts')
+                  setMobileMoreOpen(false)
+                }}
+              >
+                <Building2 size={18} />
+                <span>House Contracts</span>
               </button>
               <button
                 type="button"

@@ -91,6 +91,84 @@ export interface InventoryFilterOptions {
 
 export type PaymentMode = 'Cash' | 'UPI' | 'Credit / Balance'
 
+export interface PaymentSplit {
+  cashPaid: string
+  upiPaid: string
+  creditBalance: string
+}
+
+export interface AdvanceBookingItem {
+  id: string
+  inventoryItemId: string | null
+  tileDesignName: string
+  tileSize: string
+  boxes: number
+  ratePerBox: string
+  lineTotal: string
+}
+
+export type AdvanceBookingStatus =
+  | 'active'
+  | 'converted'
+  | 'expired_released'
+  | 'cancelled'
+
+export interface AdvanceBooking {
+  id: string
+  customerName: string
+  customerPhone?: string
+  villageSite: string
+  items: AdvanceBookingItem[]
+  subtotal: string
+  advanceAmount: string
+  paymentSplit: PaymentSplit
+  holdDays: number
+  bookedDate: string
+  expiresAt: string
+  status: AdvanceBookingStatus
+  finalBillId?: string
+  createdAt: string
+  createdByUid: string
+}
+
+export type StockAdjustmentReason =
+  | 'Unloading'
+  | 'Godown Handling'
+  | 'Cracked'
+
+export interface StockAdjustment {
+  id: string
+  date: string
+  inventoryItemId: string
+  tileDesignName: string
+  tileSize: string
+  damagedBoxes: number
+  reason: StockAdjustmentReason
+  factoryCostLoss: string
+  createdAt: string
+  createdByUid: string
+}
+
+export interface AuditLogEntry {
+  id: string
+  action: string
+  entityType: string
+  entityId: string
+  details: string
+  performedByUid: string
+  createdAt: string
+}
+
+export interface ReturnedExchangeItem {
+  id?: string
+  inventoryItemId: string | null
+  tileDesignName: string
+  tileSize: string
+  boxesReturned: number
+  ratePerBox: string
+  lineTotal: string
+}
+
 export interface CreditPaymentEntry {
   id: string
   date: string
@@ -244,6 +322,20 @@ export interface SavedBill {
   customerPhone: string
   villageSite: string
   paymentMode: PaymentMode
+  billType?: 'standard' | 'exchange' | 'advance_converted'
+  paymentSplit?: PaymentSplit
+  customerId?: string
+  returnedItems?: ReturnedExchangeItem[]
+  returnCreditTotal?: string
+  newItemsTotal?: string
+  netPayable?: string
+  linkedAdvanceId?: string
+  smsSent?: boolean
+  smsStatus?: 'pending' | 'sent' | 'skipped_no_phone'
+  smsSentAt?: string | null
+  smsSkippedReason?: string
+  smsTextPreview?: string
+  createdByUid?: string
   items: Array<{
     id?: string
     label: string
@@ -270,6 +362,8 @@ export interface SavedBill {
   netProfitPct?: string
   createdAt: string
 }
+
+export type BillRecord = SavedBill
 
 export const INVENTORY_STORAGE_KEY = 'sri_rangam_traders_inventory_v1'
 export const BILLS_STORAGE_KEY = 'sri_rangam_traders_bills_v1'
@@ -1800,7 +1894,17 @@ export function normalizeCreditPersonKey(
 
 export function getBillCreditStatus(bill: SavedBill): BillCreditStatus {
   const grandTotal = parseNonNegativeDecimal(bill.grandTotal)
-  const isCreditBill = bill.paymentMode === 'Credit / Balance'
+  const splitCash = bill.paymentSplit
+    ? parseNonNegativeDecimal(bill.paymentSplit.cashPaid)
+    : new Decimal(0)
+  const splitUpi = bill.paymentSplit
+    ? parseNonNegativeDecimal(bill.paymentSplit.upiPaid)
+    : new Decimal(0)
+  const splitCredit = bill.paymentSplit
+    ? parseNonNegativeDecimal(bill.paymentSplit.creditBalance)
+    : new Decimal(0)
+  const isCreditBill =
+    bill.paymentMode === 'Credit / Balance' || splitCredit.gt(0)
   if (!isCreditBill) {
     return {
       isCreditBill: false,
@@ -1815,7 +1919,9 @@ export function getBillCreditStatus(bill: SavedBill): BillCreditStatus {
     }
   }
 
-  const rawInitial = parseNonNegativeDecimal(bill.amountPaidInitial ?? '0')
+  const rawInitial = bill.paymentSplit
+    ? splitCash.plus(splitUpi)
+    : parseNonNegativeDecimal(bill.amountPaidInitial ?? '0')
   const initialPaid = Decimal.min(grandTotal, rawInitial)
   const creditGiven = Decimal.max(0, grandTotal.minus(initialPaid))
 

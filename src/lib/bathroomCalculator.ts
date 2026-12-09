@@ -102,6 +102,30 @@ export function createDefaultBathroomState(): BathroomState {
   }
 }
 
+export function createZeroBathroomState(): BathroomState {
+  return {
+    inputMode: 'rect',
+    length: '0',
+    breadth: '0',
+    walls: ['0', '0', '0', '0'],
+    totalRows: 7,
+    doorWidth: '0',
+    doorHeight: '0',
+    winWidth: '0',
+    winHeight: '0',
+    wallPcsPerBox: 6,
+    wastagePercent: 0,
+    activePreset: 'classic3',
+    rowTypes: ['dark', 'dark', 'design', 'light', 'light', 'light', 'light'],
+    includeFloor: false,
+    floorLength: '0',
+    floorBreadth: '0',
+    floorPcsPerBox: 8,
+    floorManuallyEdited: false,
+    boxRate: '',
+  }
+}
+
 export function buildPresetRowTypes(
   presetKey: Exclude<ConceptPresetKey, 'custom'>,
   totalRows: number,

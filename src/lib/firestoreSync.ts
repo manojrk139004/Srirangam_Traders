@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -11,13 +12,18 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   where,
   writeBatch,
   type DocumentData,
   type DocumentReference,
+  type Firestore,
+  type QueryDocumentSnapshot,
+  type Transaction,
   type Unsubscribe,
 } from 'firebase/firestore'
 import { auth, db, isFirebaseConfigured } from './firebase'
+import { parseNonNegativeDecimal } from './tileCalculator'
 import {
   BILLS_STORAGE_KEY,
   createDefaultProfitTiers,
@@ -41,14 +47,23 @@ import {
   QUARANTINE_STORAGE_KEY,
   TILE_RETURNS_STORAGE_KEY,
   validateLinkedReturnBoxes,
+  type AdvanceBooking,
+  type AdvanceBookingItem,
+  type AdvanceBookingStatus,
+  type AuditLogEntry,
   type CreditPaymentEntry,
   type CustomerRecord,
   type EmployeeProfile,
   type ExpenseEntry,
   type InventoryItem,
+  type PaymentMode,
+  type PaymentSplit,
   type ProfitThresholdTier,
   type QuarantinedRecord,
+  type ReturnedExchangeItem,
   type SavedBill,
+  type StockAdjustment,
+  type StockAdjustmentReason,
   type TileReturnRecord,
 } from './inventoryStore'
 import {
@@ -57,6 +72,8 @@ import {
   type DraftBillRecord,
   type DraftBillStatus,
 } from './approvalWorkflow'
+
+Decimal.set({ precision: 30, rounding: Decimal.ROUND_HALF_UP })
 
 export type UserRole = 'owner' | 'employee'
 
@@ -75,6 +92,7 @@ export interface ShopSyncHandlers {
   onInventoryPublic?: (items: InventoryItem[]) => void
   onTilesPricing?: (pricingById: Record<string, { factoryRate?: string; defaultRate?: string }>) => void
   onBills?: (bills: SavedBill[]) => void
+  onBillsCursor?: (cursor: QueryDocumentSnapshot<DocumentData> | null, hasMore: boolean) => void
   onReturns?: (returns: TileReturnRecord[]) => void
   onCounters?: (counters: ShopCounters) => void
   onExpenses?: (expenses: ExpenseEntry[]) => void
@@ -83,9 +101,21 @@ export interface ShopSyncHandlers {
   onSettings?: (settings: ShopSettings) => void
   onApprovalRules?: (rules: ApprovalRules) => void
   onDraftBills?: (drafts: DraftBillRecord[]) => void
+  onAdvanceBookings?: (bookings: AdvanceBooking[]) => void
+  onStockAdjustments?: (adjustments: StockAdjustment[]) => void
+  onAuditLog?: (entries: AuditLogEntry[]) => void
   onQuarantine?: (records: QuarantinedRecord[]) => void
   onError?: (scope: string, error: Error) => void
 }
+
+export interface SubscribeShopDataOptions {
+  billsWindowDays?: number
+  billsStartDate?: string
+  billsPageSize?: number
+}
+
+const DEFAULT_BILLS_WINDOW_DAYS = 90
+const DEFAULT_BILLS_PAGE_SIZE = 100
 
 const MIGRATION_LOCAL_FLAG = 'sri_rangam_traders_firestore_migrated_v1'
 
@@ -128,13 +158,291 @@ function mapPublicTileDoc(id: string, data: DocumentData): InventoryItem {
   }
 }
 
+export function normalizeCustomerDocId(
+  customerName: string,
+  customerPhone?: string,
+): string {
+  const digits = (customerPhone ?? '').replace(/\D/g, '')
+  if (digits.length >= 10) {
+    return `cust_${digits.slice(-10)}`
+  }
+  const slug = (customerName ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  if (slug) {
+    return `cust_name_${slug}`
+  }
+  if (digits.length > 0) {
+    return `cust_${digits}`
+  }
+  return 'cust_name_walk_in'
+}
+
+export function formatBillSmsPreview(bill: {
+  invoiceNumber: string
+  customerName: string
+  grandTotal: string
+  paymentSplit?: PaymentSplit
+  billType?: string
+}): string {
+  const name = bill.customerName?.trim() || 'Customer'
+  const total = parseNonNegativeDecimal(String(bill.grandTotal ?? '0')).toFixed(2)
+  const typeTag =
+    bill.billType === 'exchange'
+      ? ' (Exchange)'
+      : bill.billType === 'advance_converted'
+        ? ' (Advance Converted)'
+        : ''
+
+  const parts: string[] = []
+  if (bill.paymentSplit) {
+    const cash = parseNonNegativeDecimal(String(bill.paymentSplit.cashPaid ?? '0'))
+    const upi = parseNonNegativeDecimal(String(bill.paymentSplit.upiPaid ?? '0'))
+    const credit = parseNonNegativeDecimal(String(bill.paymentSplit.creditBalance ?? '0'))
+    if (cash.gt(0)) parts.push(`Cash Rs.${cash.toFixed(2)}`)
+    if (upi.gt(0)) parts.push(`UPI Rs.${upi.toFixed(2)}`)
+    if (credit.gt(0)) parts.push(`Balance Due Rs.${credit.toFixed(2)}`)
+  }
+  const splitSummary = parts.length > 0 ? ` [${parts.join(', ')}]` : ''
+  return `Sri Rangam Traders: Thank you ${name}! Invoice ${bill.invoiceNumber}${typeTag} Total Rs.${total}${splitSummary}.`
+}
+
+function buildSmsMetadata(bill: {
+  invoiceNumber: string
+  customerName: string
+  customerPhone?: string
+  grandTotal: string
+  paymentSplit?: PaymentSplit
+  billType?: string
+}): {
+  smsSent: boolean
+  smsStatus: 'pending' | 'sent' | 'skipped_no_phone'
+  smsSentAt: string | null
+  smsSkippedReason?: string
+  smsTextPreview: string
+} {
+  const smsTextPreview = formatBillSmsPreview(bill)
+  const phoneDigits = (bill.customerPhone ?? '').replace(/\D/g, '')
+  if (phoneDigits.length < 10) {
+    return {
+      smsSent: false,
+      smsStatus: 'skipped_no_phone',
+      smsSentAt: null,
+      smsSkippedReason: 'no_phone',
+      smsTextPreview,
+    }
+  }
+  return {
+    smsSent: false,
+    smsStatus: 'pending',
+    smsSentAt: null,
+    smsTextPreview,
+  }
+}
+
+function writeAuditLogInTx(
+  tx: Transaction,
+  firestore: Firestore,
+  entry: {
+    action: string
+    entityType: string
+    entityId: string
+    details: string
+    performedByUid?: string
+    now: string
+  },
+): void {
+  const logId = generateId('audit')
+  const logRef = doc(firestore, 'auditLog', logId)
+  tx.set(logRef, {
+    id: logId,
+    action: entry.action,
+    entityType: entry.entityType,
+    entityId: entry.entityId,
+    details: entry.details,
+    performedByUid: entry.performedByUid || auth?.currentUser?.uid || 'system',
+    createdAt: entry.now,
+    createdAtServer: serverTimestamp(),
+  })
+}
+
+function normalizePaymentSplit(split: PaymentSplit): PaymentSplit {
+  return {
+    cashPaid: new Decimal(split.cashPaid || 0).toFixed(2),
+    upiPaid: new Decimal(split.upiPaid || 0).toFixed(2),
+    creditBalance: new Decimal(split.creditBalance || 0).toFixed(2),
+  }
+}
+
+function resolvePaymentSplit(bill: {
+  paymentMode: PaymentMode
+  grandTotal: string
+  paymentSplit?: PaymentSplit
+  amountPaidInitial?: string
+  initialPaidMode?: 'Cash' | 'UPI'
+}): PaymentSplit {
+  if (bill.paymentSplit) {
+    return normalizePaymentSplit(bill.paymentSplit)
+  }
+  const grandDec = new Decimal(bill.grandTotal || 0)
+  if (bill.paymentMode === 'UPI') {
+    return { cashPaid: '0.00', upiPaid: grandDec.toFixed(2), creditBalance: '0.00' }
+  }
+  if (bill.paymentMode === 'Credit / Balance') {
+    const paidInit = Decimal.min(
+      grandDec,
+      Decimal.max(0, new Decimal(bill.amountPaidInitial || 0)),
+    )
+    const creditBal = Decimal.max(0, grandDec.minus(paidInit))
+    if (bill.initialPaidMode === 'UPI') {
+      return {
+        cashPaid: '0.00',
+        upiPaid: paidInit.toFixed(2),
+        creditBalance: creditBal.toFixed(2),
+      }
+    }
+    return {
+      cashPaid: paidInit.toFixed(2),
+      upiPaid: '0.00',
+      creditBalance: creditBal.toFixed(2),
+    }
+  }
+  return { cashPaid: grandDec.toFixed(2), upiPaid: '0.00', creditBalance: '0.00' }
+}
+
+export function computeAdvanceBookingStockDeltas(
+  oldItems: AdvanceBookingItem[],
+  newItems: AdvanceBookingItem[],
+): Map<string, number> {
+  const oldByItem = new Map<string, number>()
+  for (const item of oldItems) {
+    if (!item.inventoryItemId) continue
+    const qty = Math.max(0, Math.floor(item.boxes) || 0)
+    oldByItem.set(item.inventoryItemId, (oldByItem.get(item.inventoryItemId) ?? 0) + qty)
+  }
+
+  const newByItem = new Map<string, number>()
+  for (const item of newItems) {
+    if (!item.inventoryItemId) continue
+    const qty = Math.max(0, Math.floor(item.boxes) || 0)
+    newByItem.set(item.inventoryItemId, (newByItem.get(item.inventoryItemId) ?? 0) + qty)
+  }
+
+  const allIds = new Set([...oldByItem.keys(), ...newByItem.keys()])
+  const deltas = new Map<string, number>()
+  for (const id of allIds) {
+    const delta = (newByItem.get(id) ?? 0) - (oldByItem.get(id) ?? 0)
+    if (delta !== 0) {
+      deltas.set(id, delta)
+    }
+  }
+  return deltas
+}
+
+export function computeExchangeTotals(
+  returnedItems: ReturnedExchangeItem[],
+  newItems: Array<{ boxes: number; ratePerBox: string; lineTotal?: string }>,
+  discountAmount = '0',
+): {
+  returnCreditTotal: string
+  newItemsTotal: string
+  discountAmount: string
+  netPayable: string
+} {
+  let returnCreditDec = new Decimal(0)
+  for (const ret of returnedItems) {
+    const line =
+      ret.lineTotal !== undefined && ret.lineTotal !== ''
+        ? new Decimal(ret.lineTotal)
+        : new Decimal(ret.ratePerBox || 0).times(Math.max(0, Math.floor(ret.boxesReturned) || 0))
+    returnCreditDec = returnCreditDec.plus(line)
+  }
+
+  let newItemsDec = new Decimal(0)
+  for (const item of newItems) {
+    const line =
+      item.lineTotal !== undefined && item.lineTotal !== ''
+        ? new Decimal(item.lineTotal)
+        : new Decimal(item.ratePerBox || 0).times(Math.max(0, Math.floor(item.boxes) || 0))
+    newItemsDec = newItemsDec.plus(line)
+  }
+
+  const discountDec = Decimal.max(0, new Decimal(discountAmount || 0))
+  const netPayableDec = Decimal.max(0, newItemsDec.minus(discountDec).minus(returnCreditDec))
+
+  return {
+    returnCreditTotal: returnCreditDec.toFixed(2),
+    newItemsTotal: newItemsDec.toFixed(2),
+    discountAmount: discountDec.toFixed(2),
+    netPayable: netPayableDec.toFixed(2),
+  }
+}
+
+export function computeBillsCutoffDate(windowDays = DEFAULT_BILLS_WINDOW_DAYS): string {
+  const days = Math.max(1, Math.floor(windowDays))
+  const dt = new Date()
+  dt.setUTCDate(dt.getUTCDate() - days)
+  return dt.toISOString().slice(0, 10)
+}
+
+export interface FetchOlderBillsOptions {
+  role?: UserRole
+  pageSize?: number
+  cursor?: QueryDocumentSnapshot<DocumentData> | null
+  beforeDate?: string
+  uid?: string | null
+}
+
+export interface FetchOlderBillsResult {
+  bills: SavedBill[]
+  lastCursor: QueryDocumentSnapshot<DocumentData> | null
+  hasMore: boolean
+}
+
 /**
- * Subscribes to Firestore collections scoped strictly by user role and query limits
- * to stay well within the Spark free-tier daily read quota.
+ * Fetches an older page of bills using Firestore `startAfter` cursor pagination.
+ */
+export async function fetchOlderBills(
+  options: FetchOlderBillsOptions = {},
+): Promise<FetchOlderBillsResult> {
+  if (!isFirebaseConfigured || !db) {
+    return { bills: [], lastCursor: null, hasMore: false }
+  }
+  const pageSize = Math.max(1, Math.floor(options.pageSize ?? 50))
+  const constraints = []
+
+  if (options.role === 'employee' && options.uid) {
+    constraints.push(where('createdByUid', '==', options.uid))
+  }
+  if (options.beforeDate && isValidIsoDate(options.beforeDate)) {
+    constraints.push(where('date', '<', options.beforeDate))
+  }
+  constraints.push(orderBy('date', 'desc'))
+  if (options.cursor) {
+    constraints.push(startAfter(options.cursor))
+  }
+  constraints.push(limit(pageSize + 1))
+
+  const snap = await getDocs(query(collection(db, 'bills'), ...constraints))
+  const hasMore = snap.docs.length > pageSize
+  const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs
+  const bills = pageDocs.map((d) => ({ ...(d.data() as SavedBill), id: d.id }))
+  const lastCursor = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null
+
+  return { bills, lastCursor, hasMore }
+}
+
+/**
+ * Subscribes to Firestore collections scoped strictly by user role.
+ * Uses configurable date-window + cursor pagination for bills while keeping
+ * all unpaid credit bills and all active advance bookings loaded.
  */
 export function subscribeShopData(
   role: UserRole,
   handlers: ShopSyncHandlers,
+  options: SubscribeShopDataOptions = {},
 ): () => void {
   if (!isFirebaseConfigured || !db) {
     return () => {}
@@ -158,41 +466,90 @@ export function subscribeShopData(
   )
 
   const currentUid = auth?.currentUser?.uid ?? null
+  const cutoffDate =
+    options.billsStartDate && isValidIsoDate(options.billsStartDate)
+      ? options.billsStartDate
+      : computeBillsCutoffDate(options.billsWindowDays ?? DEFAULT_BILLS_WINDOW_DAYS)
+  const billsPageSize = Math.max(1, Math.floor(options.billsPageSize ?? DEFAULT_BILLS_PAGE_SIZE))
 
-  // 2. Recent bills (bounded by limit(100); employees only query their own bills without composite index)
-  const billsQuery =
-    role === 'employee' && currentUid
-      ? query(
-          collection(db, 'bills'),
-          where('createdByUid', '==', currentUid),
-          limit(100),
-        )
-      : query(collection(db, 'bills'), orderBy('date', 'desc'), limit(100))
-
+  // 2. Bills: configurable date-windowed query + all unpaid credit bills merged by id
   if (role === 'owner' || currentUid) {
+    let windowBills: SavedBill[] = []
+    let creditBills: SavedBill[] = []
+
+    const emitMergedBills = () => {
+      const merged = new Map<string, SavedBill>()
+      for (const b of creditBills) {
+        merged.set(b.id, b)
+      }
+      for (const b of windowBills) {
+        merged.set(b.id, b)
+      }
+      const sorted = Array.from(merged.values()).sort((a, b) =>
+        b.date.localeCompare(a.date),
+      )
+      handlers.onBills?.(sorted)
+    }
+
+    const windowBillsQuery =
+      role === 'employee' && currentUid
+        ? query(
+            collection(db, 'bills'),
+            where('createdByUid', '==', currentUid),
+          )
+        : query(
+            collection(db, 'bills'),
+            where('date', '>=', cutoffDate),
+            orderBy('date', 'desc'),
+            limit(billsPageSize + 1),
+          )
+
     unsubs.push(
       onSnapshot(
-        billsQuery,
+        windowBillsQuery,
         (snap) => {
-          const bills = snap.docs
-            .map((d) => ({ ...(d.data() as SavedBill), id: d.id }))
-            .sort((a, b) => b.date.localeCompare(a.date))
-          handlers.onBills?.(bills)
+          if (role === 'owner') {
+            const hasMore = snap.docs.length > billsPageSize
+            const docs = hasMore ? snap.docs.slice(0, billsPageSize) : snap.docs
+            windowBills = docs.map((d) => ({ ...(d.data() as SavedBill), id: d.id }))
+            const cursor = docs.length > 0 ? docs[docs.length - 1] : null
+            handlers.onBillsCursor?.(cursor, hasMore)
+          } else {
+            windowBills = snap.docs.map((d) => ({ ...(d.data() as SavedBill), id: d.id }))
+            handlers.onBillsCursor?.(null, false)
+          }
+          emitMergedBills()
         },
         handleErr('bills'),
       ),
     )
+
+    if (role === 'owner') {
+      const unpaidCreditQuery = query(
+        collection(db, 'bills'),
+        where('paymentMode', '==', 'Credit / Balance'),
+      )
+      unsubs.push(
+        onSnapshot(
+          unpaidCreditQuery,
+          (snap) => {
+            creditBills = snap.docs.map((d) => ({ ...(d.data() as SavedBill), id: d.id }))
+            emitMergedBills()
+          },
+          handleErr('bills_credit'),
+        ),
+      )
+    }
   }
 
-  // 3. Recent returns (bounded by limit(100); employees only query their own returns without composite index)
+  // 3. Returns
   const returnsQuery =
     role === 'employee' && currentUid
       ? query(
           collection(db, 'returns'),
           where('createdByUid', '==', currentUid),
-          limit(100),
         )
-      : query(collection(db, 'returns'), orderBy('date', 'desc'), limit(100))
+      : query(collection(db, 'returns'), orderBy('date', 'desc'))
 
   if (role === 'owner' || currentUid) {
     unsubs.push(
@@ -284,6 +641,47 @@ export function subscribeShopData(
           handlers.onDraftBills?.(drafts)
         },
         handleErr('draftBills'),
+      ),
+    )
+
+    // 7. Advance bookings (all active bookings kept fully loaded for both roles; owner gets full history)
+    const advanceBookingsQuery =
+      role === 'owner'
+        ? query(collection(db, 'advanceBookings'), orderBy('createdAt', 'desc'))
+        : query(collection(db, 'advanceBookings'), where('status', '==', 'active'))
+
+    unsubs.push(
+      onSnapshot(
+        advanceBookingsQuery,
+        (snap) => {
+          const bookings = snap.docs
+            .map((d) => ({ ...(d.data() as AdvanceBooking), id: d.id }))
+            .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))
+          handlers.onAdvanceBookings?.(bookings)
+        },
+        handleErr('advanceBookings'),
+      ),
+    )
+
+    // 8. Stock adjustments (damage / breakage logs)
+    const stockAdjustmentsQuery =
+      role === 'owner'
+        ? query(collection(db, 'stockAdjustments'), orderBy('createdAt', 'desc'))
+        : query(
+            collection(db, 'stockAdjustments'),
+            where('createdByUid', '==', currentUid),
+          )
+
+    unsubs.push(
+      onSnapshot(
+        stockAdjustmentsQuery,
+        (snap) => {
+          const adjustments = snap.docs
+            .map((d) => ({ ...(d.data() as StockAdjustment), id: d.id }))
+            .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))
+          handlers.onStockAdjustments?.(adjustments)
+        },
+        handleErr('stockAdjustments'),
       ),
     )
   }
@@ -379,6 +777,20 @@ export function subscribeShopData(
           handlers.onQuarantine?.(records)
         },
         handleErr('quarantine'),
+      ),
+    )
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'auditLog'), orderBy('createdAt', 'desc'), limit(200)),
+        (snap) => {
+          const entries = snap.docs.map((d) => ({
+            ...(d.data() as AuditLogEntry),
+            id: d.id,
+          }))
+          handlers.onAuditLog?.(entries)
+        },
+        handleErr('auditLog'),
       ),
     )
   }
@@ -478,16 +890,29 @@ export interface ConfirmBillInput {
     invoiceNumber?: string
     createdAt?: string
   }
+  paymentSplit?: PaymentSplit
+}
+
+export interface ConfirmBillResult {
+  bill: SavedBill
+  invoiceNumber: string
+  serial: number
+}
+
+function readLiveBoxes(data: DocumentData): number {
+  if (typeof data.boxesInStock === 'number') return data.boxesInStock
+  if (typeof data.boxes === 'number') return data.boxes
+  return 0
 }
 
 /**
  * Atomically allocates the next invoice serial, validates live stock inside the
- * transaction (throwing on insufficient stock), deducts inventory, and writes
- * the bill with deterministic idempotency key `bill_${invoiceNumber}`.
+ * transaction (throwing on insufficient stock), deducts inventory, upserts the
+ * canonical customer record, and writes the bill with SMS preview metadata.
  */
 export async function confirmBillTransaction(
   input: ConfirmBillInput,
-): Promise<SavedBill> {
+): Promise<ConfirmBillResult> {
   if (!isFirebaseConfigured || !db) {
     throw new Error('Firebase is not configured.')
   }
@@ -543,12 +968,7 @@ export async function confirmBillTransaction(
         throw new Error(`Inventory item "${itemId}" no longer exists.`)
       }
       const data = tileSnap.data()
-      const liveBoxes =
-        typeof data.boxesInStock === 'number'
-          ? data.boxesInStock
-          : typeof data.boxes === 'number'
-            ? data.boxes
-            : 0
+      const liveBoxes = readLiveBoxes(data)
       if (liveBoxes < requiredQty) {
         const name = typeof data.name === 'string' ? data.name : itemId
         throw new Error(
@@ -558,11 +978,39 @@ export async function confirmBillTransaction(
       stockUpdates.push({ ref: tileRef, nextBoxes: liveBoxes - requiredQty })
     }
 
+    const customerId =
+      bill.customerId && bill.customerId.trim()
+        ? bill.customerId.trim()
+        : normalizeCustomerDocId(bill.customerName, bill.customerPhone)
+    const custRef = doc(firestore, 'customers', customerId)
+    const custSnap = await tx.get(custRef)
+
+    const paymentSplit = resolvePaymentSplit({
+      paymentMode: bill.paymentMode,
+      grandTotal: bill.grandTotal,
+      paymentSplit: input.paymentSplit ?? bill.paymentSplit,
+      amountPaidInitial: bill.amountPaidInitial,
+      initialPaidMode: bill.initialPaidMode,
+    })
+
+    const smsMeta = buildSmsMetadata({
+      invoiceNumber,
+      customerName: bill.customerName,
+      customerPhone: bill.customerPhone,
+      grandTotal: bill.grandTotal,
+      paymentSplit,
+      billType: bill.billType ?? 'standard',
+    })
+
     const now = new Date().toISOString()
     const savedBill: SavedBill = {
       ...bill,
       id: billId,
       invoiceNumber,
+      billType: bill.billType ?? 'standard',
+      customerId,
+      paymentSplit,
+      ...smsMeta,
       items: bill.items.map((it) => ({
         ...it,
         soldBoxes: it.soldBoxes ?? it.boxes,
@@ -588,14 +1036,1000 @@ export async function confirmBillTransaction(
       })
     }
     tx.set(
+      custRef,
+      stripUndefined({
+        id: customerId,
+        name: bill.customerName?.trim() || 'Walk-in Customer',
+        phone: bill.customerPhone?.trim() || '',
+        villageSite: bill.villageSite?.trim() || undefined,
+        advanceBalance: custSnap.exists()
+          ? String(custSnap.data().advanceBalance ?? '0.00')
+          : '0.00',
+        updatedAt: now,
+      }),
+      { merge: true },
+    )
+    tx.set(
       billRef,
       stripUndefined({
         ...savedBill,
-        createdByUid: auth?.currentUser?.uid ?? null,
+        createdByUid: bill.createdByUid ?? auth?.currentUser?.uid ?? null,
       }),
     )
+    writeAuditLogInTx(tx, firestore, {
+      action: 'bill_confirmed',
+      entityType: 'bill',
+      entityId: billId,
+      details: `Confirmed bill ${invoiceNumber} for ${savedBill.customerName || 'Walk-in'} (Rs.${savedBill.grandTotal})`,
+      performedByUid: bill.createdByUid,
+      now,
+    })
 
-    return savedBill
+    return {
+      bill: savedBill,
+      invoiceNumber,
+      serial: currentSerial,
+    }
+  })
+}
+
+export async function updateNextInvoiceSerial(nextSerial: number): Promise<void> {
+  if (!Number.isFinite(nextSerial) || nextSerial < 1) {
+    throw new Error('Next invoice serial must be at least 1.')
+  }
+  if (!isFirebaseConfigured || !db) return
+  const cleanSerial = Math.max(1, Math.floor(nextSerial))
+  await setDoc(
+    doc(db, 'meta', 'counters'),
+    {
+      nextInvoiceSerial: cleanSerial,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true },
+  )
+}
+
+export interface CreateAdvanceBookingInput {
+  id?: string
+  customerName: string
+  customerPhone?: string
+  villageSite: string
+  items: AdvanceBookingItem[]
+  subtotal: string
+  advanceAmount: string
+  paymentSplit: PaymentSplit
+  holdDays: number
+  bookedDate: string
+  expiresAt: string
+  createdAt?: string
+  createdByUid?: string
+}
+
+/**
+ * Atomically creates an advance booking and locks (deducts) stock from `tiles_public`.
+ */
+export async function createAdvanceBookingTransaction(
+  input: CreateAdvanceBookingInput,
+): Promise<AdvanceBooking> {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error('Firebase is not configured.')
+  }
+  const firestore = db
+  if (!isValidIsoDate(input.bookedDate)) {
+    throw new Error(`Invalid booked date "${input.bookedDate}". Expected YYYY-MM-DD.`)
+  }
+  const bookingId = input.id && input.id.trim() ? input.id.trim() : generateId('adv')
+
+  return runTransaction(firestore, async (tx) => {
+    const advRef = doc(firestore, 'advanceBookings', bookingId)
+    const existingSnap = await tx.get(advRef)
+    if (existingSnap.exists()) {
+      throw new Error(`Duplicate advance booking (${bookingId}).`)
+    }
+
+    const deltas = computeAdvanceBookingStockDeltas([], input.items)
+    const stockUpdates: Array<{
+      ref: DocumentReference<DocumentData>
+      nextBoxes: number
+    }> = []
+
+    for (const [itemId, qty] of deltas.entries()) {
+      const tileRef = doc(firestore, 'tiles_public', itemId)
+      const tileSnap = await tx.get(tileRef)
+      if (!tileSnap.exists()) {
+        throw new Error(`Inventory item "${itemId}" no longer exists.`)
+      }
+      const data = tileSnap.data()
+      const liveBoxes = readLiveBoxes(data)
+      if (liveBoxes < qty) {
+        const name = typeof data.name === 'string' ? data.name : itemId
+        throw new Error(
+          `Insufficient stock for "${name}": requested ${qty} boxes, only ${liveBoxes} available.`,
+        )
+      }
+      stockUpdates.push({ ref: tileRef, nextBoxes: liveBoxes - qty })
+    }
+
+    const customerId = normalizeCustomerDocId(input.customerName, input.customerPhone)
+    const custRef = doc(firestore, 'customers', customerId)
+    const custSnap = await tx.get(custRef)
+
+    const now = new Date().toISOString()
+    const booking: AdvanceBooking = {
+      id: bookingId,
+      customerName: input.customerName.trim() || 'Walk-in Customer',
+      customerPhone: input.customerPhone?.trim() || undefined,
+      villageSite: input.villageSite.trim(),
+      items: input.items.map((it) => ({
+        ...it,
+        boxes: Math.max(0, Math.floor(it.boxes) || 0),
+        ratePerBox: new Decimal(it.ratePerBox || 0).toFixed(2),
+        lineTotal: new Decimal(it.lineTotal || 0).toFixed(2),
+      })),
+      subtotal: new Decimal(input.subtotal || 0).toFixed(2),
+      advanceAmount: new Decimal(input.advanceAmount || 0).toFixed(2),
+      paymentSplit: normalizePaymentSplit(input.paymentSplit),
+      holdDays: Math.max(1, Math.floor(input.holdDays) || 1),
+      bookedDate: input.bookedDate,
+      expiresAt: input.expiresAt,
+      status: 'active',
+      createdAt: input.createdAt ?? now,
+      createdByUid: input.createdByUid ?? auth?.currentUser?.uid ?? '',
+    }
+
+    for (const upd of stockUpdates) {
+      tx.update(upd.ref, {
+        boxesInStock: upd.nextBoxes,
+        boxes: upd.nextBoxes,
+        updatedAt: now,
+      })
+    }
+    const existingAdvBal = custSnap.exists()
+      ? parseNonNegativeDecimal(String(custSnap.data().advanceBalance ?? '0'))
+      : new Decimal(0)
+    const nextAdvBal = existingAdvBal
+      .plus(parseNonNegativeDecimal(booking.advanceAmount))
+      .toFixed(2)
+    tx.set(
+      custRef,
+      stripUndefined({
+        id: customerId,
+        name: booking.customerName,
+        phone: booking.customerPhone ?? '',
+        villageSite: booking.villageSite || undefined,
+        advanceBalance: nextAdvBal,
+        updatedAt: now,
+      }),
+      { merge: true },
+    )
+    tx.set(advRef, stripUndefined(booking))
+    writeAuditLogInTx(tx, firestore, {
+      action: 'advance_created',
+      entityType: 'advanceBooking',
+      entityId: bookingId,
+      details: `Created advance booking for ${booking.customerName} (Advance Rs.${booking.advanceAmount}, ${booking.holdDays}d hold)`,
+      performedByUid: booking.createdByUid,
+      now,
+    })
+
+    return booking
+  })
+}
+
+export interface UpdateAdvanceBookingInput {
+  customerName?: string
+  customerPhone?: string
+  villageSite?: string
+  items?: AdvanceBookingItem[]
+  subtotal?: string
+  advanceAmount?: string
+  paymentSplit?: PaymentSplit
+  holdDays?: number
+  expiresAt?: string
+}
+
+/**
+ * Atomically updates an active advance booking, computing `newBoxes - oldBoxes`
+ * per `inventoryItemId` and adjusting `tiles_public` (throwing on insufficient stock).
+ */
+export async function updateAdvanceBookingTransaction(
+  bookingId: string,
+  updates: UpdateAdvanceBookingInput,
+): Promise<AdvanceBooking> {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error('Firebase is not configured.')
+  }
+  const firestore = db
+
+  return runTransaction(firestore, async (tx) => {
+    const advRef = doc(firestore, 'advanceBookings', bookingId)
+    const advSnap = await tx.get(advRef)
+    if (!advSnap.exists()) {
+      throw new Error(`Advance booking "${bookingId}" not found.`)
+    }
+    const existing = { ...(advSnap.data() as AdvanceBooking), id: advSnap.id }
+    if (existing.status !== 'active') {
+      throw new Error(`Cannot edit advance booking "${bookingId}" with status "${existing.status}".`)
+    }
+
+    const nextItems = updates.items ?? existing.items
+    const deltas = computeAdvanceBookingStockDeltas(existing.items, nextItems)
+
+    const stockUpdates: Array<{
+      ref: DocumentReference<DocumentData>
+      nextBoxes: number
+    }> = []
+
+    for (const [itemId, delta] of deltas.entries()) {
+      const tileRef = doc(firestore, 'tiles_public', itemId)
+      const tileSnap = await tx.get(tileRef)
+      if (!tileSnap.exists()) {
+        throw new Error(`Inventory item "${itemId}" no longer exists.`)
+      }
+      const data = tileSnap.data()
+      const liveBoxes = readLiveBoxes(data)
+      if (delta > 0 && liveBoxes < delta) {
+        const name = typeof data.name === 'string' ? data.name : itemId
+        throw new Error(
+          `Insufficient stock for "${name}": need ${delta} additional boxes, only ${liveBoxes} available.`,
+        )
+      }
+      stockUpdates.push({
+        ref: tileRef,
+        nextBoxes: Math.max(0, liveBoxes - delta),
+      })
+    }
+
+    const now = new Date().toISOString()
+    const updatedBooking: AdvanceBooking = {
+      ...existing,
+      customerName: updates.customerName !== undefined ? updates.customerName.trim() : existing.customerName,
+      customerPhone: updates.customerPhone !== undefined ? updates.customerPhone.trim() || undefined : existing.customerPhone,
+      villageSite: updates.villageSite !== undefined ? updates.villageSite.trim() : existing.villageSite,
+      items: nextItems.map((it) => ({
+        ...it,
+        boxes: Math.max(0, Math.floor(it.boxes) || 0),
+        ratePerBox: new Decimal(it.ratePerBox || 0).toFixed(2),
+        lineTotal: new Decimal(it.lineTotal || 0).toFixed(2),
+      })),
+      subtotal: updates.subtotal !== undefined ? new Decimal(updates.subtotal || 0).toFixed(2) : existing.subtotal,
+      advanceAmount: updates.advanceAmount !== undefined ? new Decimal(updates.advanceAmount || 0).toFixed(2) : existing.advanceAmount,
+      paymentSplit: updates.paymentSplit ? normalizePaymentSplit(updates.paymentSplit) : existing.paymentSplit,
+      holdDays: updates.holdDays !== undefined ? Math.max(1, Math.floor(updates.holdDays) || 1) : existing.holdDays,
+      expiresAt: updates.expiresAt ?? existing.expiresAt,
+    }
+
+    for (const upd of stockUpdates) {
+      tx.update(upd.ref, {
+        boxesInStock: upd.nextBoxes,
+        boxes: upd.nextBoxes,
+        updatedAt: now,
+      })
+    }
+    tx.set(advRef, stripUndefined({ ...updatedBooking, updatedAt: now }), { merge: true })
+    writeAuditLogInTx(tx, firestore, {
+      action: 'advance_updated',
+      entityType: 'advanceBooking',
+      entityId: bookingId,
+      details: `Updated advance booking for ${updatedBooking.customerName} (Subtotal Rs.${updatedBooking.subtotal}, Advance Rs.${updatedBooking.advanceAmount})`,
+      now,
+    })
+
+    return updatedBooking
+  })
+}
+
+/**
+ * Restores locked boxes from an active advance booking back to `tiles_public`
+ * and marks the booking status as `'expired_released'` or `'cancelled'`.
+ */
+export async function releaseAdvanceBookingTransaction(
+  bookingId: string,
+  nextStatus: Extract<AdvanceBookingStatus, 'expired_released' | 'cancelled'> = 'cancelled',
+): Promise<AdvanceBooking> {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error('Firebase is not configured.')
+  }
+  const firestore = db
+
+  return runTransaction(firestore, async (tx) => {
+    const advRef = doc(firestore, 'advanceBookings', bookingId)
+    const advSnap = await tx.get(advRef)
+    if (!advSnap.exists()) {
+      throw new Error(`Advance booking "${bookingId}" not found.`)
+    }
+    const existing = { ...(advSnap.data() as AdvanceBooking), id: advSnap.id }
+    if (existing.status !== 'active') {
+      throw new Error(`Advance booking "${bookingId}" is already ${existing.status}.`)
+    }
+
+    const restoreByItem = new Map<string, number>()
+    for (const item of existing.items) {
+      if (!item.inventoryItemId) continue
+      const qty = Math.max(0, Math.floor(item.boxes) || 0)
+      if (qty > 0) {
+        restoreByItem.set(
+          item.inventoryItemId,
+          (restoreByItem.get(item.inventoryItemId) ?? 0) + qty,
+        )
+      }
+    }
+
+    const stockUpdates: Array<{
+      ref: DocumentReference<DocumentData>
+      nextBoxes: number
+    }> = []
+
+    for (const [itemId, qty] of restoreByItem.entries()) {
+      const tileRef = doc(firestore, 'tiles_public', itemId)
+      const tileSnap = await tx.get(tileRef)
+      if (tileSnap.exists()) {
+        const liveBoxes = readLiveBoxes(tileSnap.data())
+        stockUpdates.push({ ref: tileRef, nextBoxes: liveBoxes + qty })
+      }
+    }
+
+    const now = new Date().toISOString()
+    const updatedBooking: AdvanceBooking = {
+      ...existing,
+      status: nextStatus,
+    }
+
+    for (const upd of stockUpdates) {
+      tx.update(upd.ref, {
+        boxesInStock: upd.nextBoxes,
+        boxes: upd.nextBoxes,
+        updatedAt: now,
+      })
+    }
+    tx.set(advRef, stripUndefined({ ...updatedBooking, updatedAt: now }), { merge: true })
+    writeAuditLogInTx(tx, firestore, {
+      action: 'advance_released',
+      entityType: 'advanceBooking',
+      entityId: bookingId,
+      details: `Released advance booking (${nextStatus}) for ${existing.customerName}, restoring locked stock`,
+      now,
+    })
+
+    return updatedBooking
+  })
+}
+
+/**
+ * Converts an active advance booking into a confirmed bill (`billType: 'advance_converted'`,
+ * `linkedAdvanceId: bookingId`), applying `advanceAmount` toward paid total without
+ * double-deducting already-locked stock.
+ */
+export async function convertAdvanceToBillTransaction(
+  bookingId: string,
+  finalPaymentSplit?: PaymentSplit,
+): Promise<{ bill: SavedBill; booking: AdvanceBooking }> {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error('Firebase is not configured.')
+  }
+  const firestore = db
+
+  return runTransaction(firestore, async (tx) => {
+    const advRef = doc(firestore, 'advanceBookings', bookingId)
+    const advSnap = await tx.get(advRef)
+    if (!advSnap.exists()) {
+      throw new Error(`Advance booking "${bookingId}" not found.`)
+    }
+    const booking = { ...(advSnap.data() as AdvanceBooking), id: advSnap.id }
+    if (booking.status !== 'active') {
+      throw new Error(`Advance booking "${bookingId}" is not active (status: ${booking.status}).`)
+    }
+
+    const countersRef = doc(firestore, 'meta', 'counters')
+    const countersSnap = await tx.get(countersRef)
+    const currentSerial = countersSnap.exists()
+      ? Math.max(1, Math.floor(Number(countersSnap.data().nextInvoiceSerial) || 1))
+      : 1
+
+    const now = new Date().toISOString()
+    const billDate = now.slice(0, 10)
+    const invoiceNumber = formatAutoInvoiceNumber(billDate, currentSerial)
+    const billId = `bill_${invoiceNumber}`
+    const billRef = doc(firestore, 'bills', billId)
+
+    const existingBillSnap = await tx.get(billRef)
+    if (existingBillSnap.exists()) {
+      throw new Error(`Duplicate bill detected for invoice ${invoiceNumber}.`)
+    }
+
+    const customerId = normalizeCustomerDocId(booking.customerName, booking.customerPhone)
+    const custRef = doc(firestore, 'customers', customerId)
+    const custSnap = await tx.get(custRef)
+
+    const itemsTotalDec = booking.items.reduce(
+      (sum, it) =>
+        sum.plus(
+          it.lineTotal !== undefined && it.lineTotal !== ''
+            ? new Decimal(it.lineTotal)
+            : new Decimal(it.ratePerBox || 0).times(Math.max(0, Math.floor(it.boxes) || 0)),
+        ),
+      new Decimal(0),
+    )
+    const grandTotalDec =
+      booking.subtotal !== undefined && booking.subtotal !== ''
+        ? new Decimal(booking.subtotal)
+        : itemsTotalDec
+    const advanceDec = Decimal.max(0, new Decimal(booking.advanceAmount || 0))
+    const remainingAfterAdvance = Decimal.max(0, grandTotalDec.minus(advanceDec))
+
+    const advCash = new Decimal(booking.paymentSplit?.cashPaid || 0)
+    const advUpi = new Decimal(booking.paymentSplit?.upiPaid || 0)
+
+    let paymentSplit: PaymentSplit
+    if (finalPaymentSplit) {
+      const finCash = new Decimal(finalPaymentSplit.cashPaid || 0)
+      const finUpi = new Decimal(finalPaymentSplit.upiPaid || 0)
+      const finCredit = new Decimal(finalPaymentSplit.creditBalance || 0)
+      const finSum = finCash.plus(finUpi).plus(finCredit)
+      // If caller passed only the balance settlement beyond advanceAmount, combine with booking split
+      if (
+        advanceDec.gt(0) &&
+        finSum.lt(grandTotalDec) &&
+        finSum.minus(remainingAfterAdvance).abs().lte(0.01)
+      ) {
+        paymentSplit = {
+          cashPaid: advCash.plus(finCash).toFixed(2),
+          upiPaid: advUpi.plus(finUpi).toFixed(2),
+          creditBalance: finCredit.toFixed(2),
+        }
+      } else {
+        paymentSplit = normalizePaymentSplit(finalPaymentSplit)
+      }
+    } else {
+      const advPaidTotal = advCash.plus(advUpi)
+      const cashPaid = advPaidTotal.gt(0) ? advCash : advanceDec
+      const upiPaid = advPaidTotal.gt(0) ? advUpi : new Decimal(0)
+      const totalPaid = cashPaid.plus(upiPaid)
+      const creditBalance = Decimal.max(0, grandTotalDec.minus(totalPaid))
+      paymentSplit = {
+        cashPaid: cashPaid.toFixed(2),
+        upiPaid: upiPaid.toFixed(2),
+        creditBalance: creditBalance.toFixed(2),
+      }
+    }
+
+    const creditDec = new Decimal(paymentSplit.creditBalance)
+    const cashDec = new Decimal(paymentSplit.cashPaid)
+    const upiDec = new Decimal(paymentSplit.upiPaid)
+    const splitTotal = cashDec.plus(upiDec).plus(creditDec)
+    if (splitTotal.minus(grandTotalDec).abs().gt(0.01)) {
+      throw new Error(
+        `Payment split mismatch on advance conversion: Cash (${cashDec.toFixed(2)}) + UPI (${upiDec.toFixed(2)}) + Credit (${creditDec.toFixed(2)}) = ${splitTotal.toFixed(2)} must equal Grand Total (${grandTotalDec.toFixed(2)}) within ±0.01.`,
+      )
+    }
+    const paymentMode: PaymentMode = creditDec.gt(0)
+      ? 'Credit / Balance'
+      : upiDec.gt(0) && cashDec.eq(0)
+        ? 'UPI'
+        : 'Cash'
+
+    const smsMeta = buildSmsMetadata({
+      invoiceNumber,
+      customerName: booking.customerName,
+      customerPhone: booking.customerPhone,
+      grandTotal: grandTotalDec.toFixed(2),
+      paymentSplit,
+      billType: 'advance_converted',
+    })
+
+    const billItems: SavedBill['items'] = booking.items.map((it) => {
+      const boxes = Math.max(0, Math.floor(it.boxes) || 0)
+      return {
+        id: it.id,
+        label: it.tileDesignName,
+        tileSize: it.tileSize,
+        tileDesignName: it.tileDesignName,
+        boxes,
+        soldBoxes: boxes,
+        returnedBoxes: 0,
+        ratePerBox: new Decimal(it.ratePerBox || 0).toFixed(2),
+        lineTotal: new Decimal(it.lineTotal || 0).toFixed(2),
+        inventoryItemId: it.inventoryItemId,
+      }
+    })
+
+    const totalBoxes = billItems.reduce((sum, it) => sum + it.boxes, 0)
+    const savedBill: SavedBill = {
+      id: billId,
+      invoiceNumber,
+      date: billDate,
+      customerName: booking.customerName,
+      customerPhone: booking.customerPhone ?? '',
+      villageSite: booking.villageSite,
+      paymentMode,
+      billType: 'advance_converted',
+      paymentSplit,
+      customerId,
+      linkedAdvanceId: bookingId,
+      ...smsMeta,
+      items: billItems,
+      totalBoxes,
+      grandTotal: grandTotalDec.toFixed(2),
+      amountPaidInitial: creditDec.gt(0) ? cashDec.plus(upiDec).toFixed(2) : undefined,
+      initialPaidMode: upiDec.gt(cashDec) ? 'UPI' : 'Cash',
+      createdAt: now,
+      createdByUid: auth?.currentUser?.uid ?? booking.createdByUid,
+    }
+
+    const updatedBooking: AdvanceBooking = {
+      ...booking,
+      status: 'converted',
+      finalBillId: billId,
+    }
+
+    tx.set(
+      countersRef,
+      {
+        nextInvoiceSerial: currentSerial + 1,
+        updatedAt: now,
+      },
+      { merge: true },
+    )
+    const existingAdvBal = custSnap.exists()
+      ? parseNonNegativeDecimal(String(custSnap.data().advanceBalance ?? '0'))
+      : new Decimal(0)
+    const nextAdvBal = Decimal.max(0, existingAdvBal.minus(advanceDec)).toFixed(2)
+    tx.set(
+      custRef,
+      stripUndefined({
+        id: customerId,
+        name: booking.customerName,
+        phone: booking.customerPhone ?? '',
+        villageSite: booking.villageSite || undefined,
+        advanceBalance: nextAdvBal,
+        updatedAt: now,
+      }),
+      { merge: true },
+    )
+    tx.set(billRef, stripUndefined(savedBill))
+    tx.set(advRef, stripUndefined({ ...updatedBooking, updatedAt: now }), { merge: true })
+    writeAuditLogInTx(tx, firestore, {
+      action: 'advance_converted',
+      entityType: 'advanceBooking',
+      entityId: bookingId,
+      details: `Converted advance booking ${bookingId} to bill ${invoiceNumber} (Grand Total Rs.${grandTotalDec.toFixed(2)}, Advance consumed Rs.${advanceDec.toFixed(2)})`,
+      performedByUid: savedBill.createdByUid,
+      now,
+    })
+
+    return { bill: savedBill, booking: updatedBooking }
+  })
+}
+
+export interface ConfirmExchangeBillInput {
+  date: string
+  customerName: string
+  customerPhone?: string
+  villageSite?: string
+  returnedItems: ReturnedExchangeItem[]
+  newItems: SavedBill['items']
+  paymentSplit: PaymentSplit
+  paymentMode?: PaymentMode
+  discountAmount?: string
+  invoiceNumber?: string
+  createdByUid?: string
+}
+
+/**
+ * Atomically processes a tile exchange: increments `+boxesReturned` on returned items
+ * in `tiles_public`, decrements `-boxes` on replacement items in `tiles_public`,
+ * and writes a confirmed `bills/{billId}` (`billType: 'exchange'`).
+ */
+export async function confirmExchangeBillTransaction(
+  input: ConfirmExchangeBillInput,
+): Promise<ConfirmBillResult> {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error('Firebase is not configured.')
+  }
+  const firestore = db
+  if (!isValidIsoDate(input.date)) {
+    throw new Error(`Invalid bill date "${input.date}". Expected YYYY-MM-DD.`)
+  }
+
+  return runTransaction(firestore, async (tx) => {
+    const countersRef = doc(firestore, 'meta', 'counters')
+    const countersSnap = await tx.get(countersRef)
+    const currentSerial = countersSnap.exists()
+      ? Math.max(1, Math.floor(Number(countersSnap.data().nextInvoiceSerial) || 1))
+      : 1
+
+    const invoiceNumber =
+      input.invoiceNumber && input.invoiceNumber.trim()
+        ? input.invoiceNumber.trim()
+        : formatAutoInvoiceNumber(input.date, currentSerial)
+    const billId = `bill_${invoiceNumber}`
+    const billRef = doc(firestore, 'bills', billId)
+
+    const existingBillSnap = await tx.get(billRef)
+    if (existingBillSnap.exists()) {
+      throw new Error(`Duplicate bill detected for invoice ${invoiceNumber}.`)
+    }
+
+    // Positive delta = stock increases (returned), negative delta = stock decreases (sold)
+    const stockDeltaByItem = new Map<string, number>()
+    for (const ret of input.returnedItems) {
+      if (!ret.inventoryItemId) continue
+      const qty = Math.max(0, Math.floor(ret.boxesReturned) || 0)
+      if (qty > 0) {
+        stockDeltaByItem.set(
+          ret.inventoryItemId,
+          (stockDeltaByItem.get(ret.inventoryItemId) ?? 0) + qty,
+        )
+      }
+    }
+    for (const line of input.newItems) {
+      if (!line.inventoryItemId) continue
+      const qty = Math.max(0, Math.floor(line.boxes) || 0)
+      if (qty > 0) {
+        stockDeltaByItem.set(
+          line.inventoryItemId,
+          (stockDeltaByItem.get(line.inventoryItemId) ?? 0) - qty,
+        )
+      }
+    }
+
+    const stockUpdates: Array<{
+      ref: DocumentReference<DocumentData>
+      nextBoxes: number
+    }> = []
+
+    for (const [itemId, delta] of stockDeltaByItem.entries()) {
+      const tileRef = doc(firestore, 'tiles_public', itemId)
+      const tileSnap = await tx.get(tileRef)
+      if (!tileSnap.exists()) {
+        throw new Error(`Inventory item "${itemId}" no longer exists.`)
+      }
+      const data = tileSnap.data()
+      const liveBoxes = readLiveBoxes(data)
+      const nextBoxes = liveBoxes + delta
+      if (nextBoxes < 0) {
+        const name = typeof data.name === 'string' ? data.name : itemId
+        throw new Error(
+          `Insufficient stock for "${name}": requested ${Math.abs(delta)} net boxes, only ${liveBoxes} available.`,
+        )
+      }
+      stockUpdates.push({ ref: tileRef, nextBoxes })
+    }
+
+    const customerId = normalizeCustomerDocId(input.customerName, input.customerPhone)
+    const custRef = doc(firestore, 'customers', customerId)
+    const custSnap = await tx.get(custRef)
+
+    const totals = computeExchangeTotals(
+      input.returnedItems,
+      input.newItems,
+      input.discountAmount ?? '0',
+    )
+    const paymentSplit = normalizePaymentSplit(input.paymentSplit)
+    const creditDec = new Decimal(paymentSplit.creditBalance)
+    const cashDec = new Decimal(paymentSplit.cashPaid)
+    const upiDec = new Decimal(paymentSplit.upiPaid)
+    const netPayableDec = parseNonNegativeDecimal(totals.netPayable)
+    if (netPayableDec.gt(0)) {
+      const splitTotal = cashDec.plus(upiDec).plus(creditDec)
+      if (splitTotal.minus(netPayableDec).abs().gt(0.01)) {
+        throw new Error(
+          `Payment split mismatch on exchange: Cash (${cashDec.toFixed(2)}) + UPI (${upiDec.toFixed(2)}) + Credit (${creditDec.toFixed(2)}) = ${splitTotal.toFixed(2)} must equal Net Payable (${netPayableDec.toFixed(2)}) within ±0.01.`,
+        )
+      }
+    }
+    const paymentMode: PaymentMode =
+      input.paymentMode ??
+      (creditDec.gt(0)
+        ? 'Credit / Balance'
+        : upiDec.gt(0) && cashDec.eq(0)
+          ? 'UPI'
+          : 'Cash')
+
+    const smsMeta = buildSmsMetadata({
+      invoiceNumber,
+      customerName: input.customerName,
+      customerPhone: input.customerPhone,
+      grandTotal: totals.netPayable,
+      paymentSplit,
+      billType: 'exchange',
+    })
+
+    const now = new Date().toISOString()
+    const totalBoxes = input.newItems.reduce(
+      (sum, it) => sum + Math.max(0, Math.floor(it.boxes) || 0),
+      0,
+    )
+
+    const savedBill: SavedBill = {
+      id: billId,
+      invoiceNumber,
+      date: input.date,
+      customerName: input.customerName.trim() || 'Walk-in Customer',
+      customerPhone: input.customerPhone?.trim() || '',
+      villageSite: input.villageSite?.trim() || '',
+      paymentMode,
+      billType: 'exchange',
+      paymentSplit,
+      customerId,
+      returnedItems: input.returnedItems,
+      returnCreditTotal: totals.returnCreditTotal,
+      newItemsTotal: totals.newItemsTotal,
+      netPayable: totals.netPayable,
+      ...smsMeta,
+      items: input.newItems.map((it) => ({
+        ...it,
+        soldBoxes: it.soldBoxes ?? it.boxes,
+        returnedBoxes: it.returnedBoxes ?? 0,
+      })),
+      totalBoxes,
+      subtotalBeforeDiscount: totals.newItemsTotal,
+      discountAmount: new Decimal(totals.discountAmount).gt(0)
+        ? totals.discountAmount
+        : undefined,
+      grandTotal: totals.netPayable,
+      amountPaidInitial: creditDec.gt(0) ? cashDec.plus(upiDec).toFixed(2) : undefined,
+      initialPaidMode: upiDec.gt(cashDec) ? 'UPI' : 'Cash',
+      createdAt: now,
+      createdByUid: input.createdByUid ?? auth?.currentUser?.uid ?? undefined,
+    }
+
+    tx.set(
+      countersRef,
+      {
+        nextInvoiceSerial: currentSerial + 1,
+        updatedAt: now,
+      },
+      { merge: true },
+    )
+    for (const upd of stockUpdates) {
+      tx.update(upd.ref, {
+        boxesInStock: upd.nextBoxes,
+        boxes: upd.nextBoxes,
+        updatedAt: now,
+      })
+    }
+    tx.set(
+      custRef,
+      stripUndefined({
+        id: customerId,
+        name: savedBill.customerName,
+        phone: savedBill.customerPhone,
+        villageSite: savedBill.villageSite || undefined,
+        advanceBalance: custSnap.exists()
+          ? String(custSnap.data().advanceBalance ?? '0.00')
+          : '0.00',
+        updatedAt: now,
+      }),
+      { merge: true },
+    )
+    tx.set(billRef, stripUndefined(savedBill))
+    writeAuditLogInTx(tx, firestore, {
+      action: 'exchange_confirmed',
+      entityType: 'bill',
+      entityId: billId,
+      details: `Confirmed exchange bill ${invoiceNumber} for ${savedBill.customerName} (Net Payable Rs.${savedBill.grandTotal})`,
+      performedByUid: savedBill.createdByUid,
+      now,
+    })
+
+    return {
+      bill: savedBill,
+      invoiceNumber,
+      serial: currentSerial,
+    }
+  })
+}
+
+export interface LogDamagedStockInput {
+  id?: string
+  date: string
+  inventoryItemId: string
+  tileDesignName?: string
+  tileSize?: string
+  damagedBoxes: number
+  reason: StockAdjustmentReason
+  factoryRate?: string
+  createdByUid?: string
+}
+
+/**
+ * Atomically deducts `damagedBoxes` from `tiles_public`, computes `factoryCostLoss`
+ * using `Decimal` and `tiles_pricing` (or passed `factoryRate`), and writes to `stockAdjustments`.
+ */
+export async function logDamagedStockTransaction(
+  input: LogDamagedStockInput,
+): Promise<StockAdjustment> {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error('Firebase is not configured.')
+  }
+  const firestore = db
+  if (!isValidIsoDate(input.date)) {
+    throw new Error(`Invalid date "${input.date}". Expected YYYY-MM-DD.`)
+  }
+  const damagedBoxes = Math.floor(input.damagedBoxes)
+  if (!Number.isFinite(damagedBoxes) || damagedBoxes <= 0) {
+    throw new Error('Damaged boxes must be greater than zero.')
+  }
+  const adjId = input.id && input.id.trim() ? input.id.trim() : generateId('adj')
+
+  return runTransaction(firestore, async (tx) => {
+    const tileRef = doc(firestore, 'tiles_public', input.inventoryItemId)
+    const pricingRef = doc(firestore, 'tiles_pricing', input.inventoryItemId)
+    const adjRef = doc(firestore, 'stockAdjustments', adjId)
+
+    const [tileSnap, pricingSnap, existingAdjSnap] = await Promise.all([
+      tx.get(tileRef),
+      tx.get(pricingRef),
+      tx.get(adjRef),
+    ])
+
+    if (existingAdjSnap.exists()) {
+      throw new Error(`Duplicate stock adjustment (${adjId}).`)
+    }
+    if (!tileSnap.exists()) {
+      throw new Error(`Inventory item "${input.inventoryItemId}" not found.`)
+    }
+
+    const tileData = tileSnap.data()
+    const liveBoxes = readLiveBoxes(tileData)
+    if (liveBoxes < damagedBoxes) {
+      const name = typeof tileData.name === 'string' ? tileData.name : input.inventoryItemId
+      throw new Error(
+        `Insufficient stock for "${name}": damaged ${damagedBoxes} boxes exceeds ${liveBoxes} in stock.`,
+      )
+    }
+
+    const pricingRate = pricingSnap.exists() ? pricingSnap.data().factoryRate : undefined
+    const rawRate =
+      (typeof pricingRate === 'string' && pricingRate.trim() ? pricingRate : undefined) ??
+      input.factoryRate ??
+      (typeof tileData.factoryRate === 'string' ? tileData.factoryRate : undefined) ??
+      '0'
+    const factoryCostLoss = new Decimal(rawRate || 0).times(damagedBoxes).toFixed(2)
+
+    const now = new Date().toISOString()
+    const adjustment: StockAdjustment = {
+      id: adjId,
+      date: input.date,
+      inventoryItemId: input.inventoryItemId,
+      tileDesignName:
+        input.tileDesignName?.trim() ||
+        (typeof tileData.name === 'string' ? tileData.name : 'Tile'),
+      tileSize:
+        input.tileSize?.trim() ||
+        (typeof tileData.size === 'string' ? tileData.size : '-'),
+      damagedBoxes,
+      reason: input.reason,
+      factoryCostLoss,
+      createdAt: now,
+      createdByUid: input.createdByUid ?? auth?.currentUser?.uid ?? '',
+    }
+
+    const nextBoxes = liveBoxes - damagedBoxes
+    tx.update(tileRef, {
+      boxesInStock: nextBoxes,
+      boxes: nextBoxes,
+      updatedAt: now,
+    })
+    tx.set(adjRef, stripUndefined(adjustment))
+
+    return adjustment
+  })
+}
+
+/**
+ * Atomically deletes a bill, restores stock (reversing exchange returns if needed),
+ * reverts any linked converted advance booking back to active, and logs an AuditLogEntry.
+ */
+export async function deleteBillTransaction(
+  billId: string,
+  performedByUid: string,
+): Promise<AuditLogEntry> {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error('Firebase is not configured.')
+  }
+  const firestore = db
+
+  return runTransaction(firestore, async (tx) => {
+    const billRef = doc(firestore, 'bills', billId)
+    const billSnap = await tx.get(billRef)
+    if (!billSnap.exists()) {
+      throw new Error(`Bill "${billId}" not found.`)
+    }
+    const bill = { ...(billSnap.data() as SavedBill), id: billSnap.id }
+
+    let advRef: DocumentReference<DocumentData> | null = null
+    let advData: AdvanceBooking | null = null
+    if (bill.linkedAdvanceId) {
+      advRef = doc(firestore, 'advanceBookings', bill.linkedAdvanceId)
+      const advSnap = await tx.get(advRef)
+      if (advSnap.exists()) {
+        advData = { ...(advSnap.data() as AdvanceBooking), id: advSnap.id }
+      }
+    }
+
+    const stockDeltaByItem = new Map<string, number>()
+    const shouldRestoreItems = !(bill.billType === 'advance_converted' && advData)
+    if (shouldRestoreItems) {
+      for (const line of bill.items) {
+        if (!line.inventoryItemId) continue
+        const sold = line.soldBoxes ?? line.boxes
+        const returned = line.returnedBoxes ?? 0
+        const net = Math.max(0, sold - returned)
+        if (net > 0) {
+          stockDeltaByItem.set(
+            line.inventoryItemId,
+            (stockDeltaByItem.get(line.inventoryItemId) ?? 0) + net,
+          )
+        }
+      }
+    }
+
+    if (bill.billType === 'exchange' && Array.isArray(bill.returnedItems)) {
+      for (const ret of bill.returnedItems) {
+        if (!ret.inventoryItemId) continue
+        const qty = Math.max(0, Math.floor(ret.boxesReturned) || 0)
+        if (qty > 0) {
+          stockDeltaByItem.set(
+            ret.inventoryItemId,
+            (stockDeltaByItem.get(ret.inventoryItemId) ?? 0) - qty,
+          )
+        }
+      }
+    }
+
+    const tileUpdates: Array<{
+      ref: DocumentReference<DocumentData>
+      nextBoxes: number
+    }> = []
+
+    for (const [itemId, delta] of stockDeltaByItem.entries()) {
+      const tileRef = doc(firestore, 'tiles_public', itemId)
+      const tileSnap = await tx.get(tileRef)
+      if (tileSnap.exists()) {
+        const liveBoxes = readLiveBoxes(tileSnap.data())
+        tileUpdates.push({
+          ref: tileRef,
+          nextBoxes: Math.max(0, liveBoxes + delta),
+        })
+      }
+    }
+
+    const now = new Date().toISOString()
+    const auditId = generateId('audit')
+    const auditEntry: AuditLogEntry = {
+      id: auditId,
+      action: 'delete_bill',
+      entityType: 'bill',
+      entityId: billId,
+      details: `Deleted invoice ${bill.invoiceNumber || billId} (${bill.customerName}, Rs.${bill.grandTotal})`,
+      performedByUid,
+      createdAt: now,
+    }
+
+    for (const upd of tileUpdates) {
+      tx.update(upd.ref, {
+        boxesInStock: upd.nextBoxes,
+        boxes: upd.nextBoxes,
+        updatedAt: now,
+      })
+    }
+    if (advRef && advData && advData.status === 'converted') {
+      tx.set(
+        advRef,
+        stripUndefined({
+          status: 'active',
+          finalBillId: null,
+          updatedAt: now,
+        }),
+        { merge: true },
+      )
+    }
+    tx.delete(billRef)
+    tx.set(doc(firestore, 'auditLog', auditId), stripUndefined(auditEntry))
+
+    return auditEntry
   })
 }
 

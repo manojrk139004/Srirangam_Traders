@@ -7,7 +7,6 @@ import {
   persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore'
-import { getMessaging, isSupported, type Messaging } from 'firebase/messaging'
 
 const firebaseConfig = {
   apiKey: (import.meta.env.VITE_FIREBASE_API_KEY ?? '').trim(),
@@ -41,21 +40,3 @@ if (isFirebaseConfigured) {
 }
 
 export { app, db, auth }
-
-let messagingPromise: Promise<Messaging | null> | null = null
-
-/**
- * Lazily initializes Firebase Cloud Messaging only when Firebase is configured
- * and the current browser supports Web Push / Notification APIs.
- */
-export function getMessagingInstance(): Promise<Messaging | null> {
-  if (!isFirebaseConfigured || !app || typeof window === 'undefined') {
-    return Promise.resolve(null)
-  }
-  if (!messagingPromise) {
-    messagingPromise = isSupported()
-      .then((supported) => (supported && app ? getMessaging(app) : null))
-      .catch(() => null)
-  }
-  return messagingPromise
-}

@@ -87,6 +87,25 @@ service cloud.firestore {
       allow update, delete: if isOwner();
     }
 
+    // Advance Bookings / Stock Holds: signed-in counter staff can read/create/update; only owner can delete
+    match /advanceBookings/{bookingId} {
+      allow read, create, update: if isSignedIn();
+      allow delete: if isOwner();
+    }
+
+    // Stock Adjustments (Damaged / Broken): signed-in can read/create; only owner can update/delete
+    match /stockAdjustments/{adjustmentId} {
+      allow read, create: if isSignedIn();
+      allow update, delete: if isOwner();
+    }
+
+    // Audit Log: immutable append-only trail; signed-in can create, only owner can read
+    match /auditLog/{logId} {
+      allow read: if isOwner();
+      allow create: if isSignedIn();
+      allow update, delete: if false;
+    }
+
     // Draft bills & owner approval workflow
     match /draftBills/{draftId} {
       allow read: if isOwner() || (isEmployee() && resource.data.createdByUid == request.auth.uid);

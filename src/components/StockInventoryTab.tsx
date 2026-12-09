@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   Download,
   Package,
   Pencil,
@@ -10,6 +11,7 @@ import {
   X,
 } from 'lucide-react'
 import {
+  type AdvanceBooking,
   computeTileNetProfit,
   type CustomBoxOperator,
   filterInventoryItems,
@@ -18,6 +20,8 @@ import {
   normalizeTileSize,
   type SavedBill,
   STANDARD_TILE_SIZES,
+  type StockAdjustment,
+  type StockAdjustmentReason,
   type StockLevelFilter,
   TILE_CATEGORIES,
   type TileCategory,
@@ -26,12 +30,27 @@ import {
 import { formatINRExactTwoDecimals, parseNonNegativeDecimal } from '../lib/tileCalculator'
 
 const MAX_BOXES = 999999
+const DAMAGE_REASONS: StockAdjustmentReason[] = [
+  'Unloading',
+  'Godown Handling',
+  'Cracked',
+]
 
 interface StockInventoryTabProps {
   inventory: InventoryItem[]
   onChangeInventory: (next: InventoryItem[]) => void
   savedBills?: SavedBill[]
   isEmployeeMode?: boolean
+  onLogDamagedStock?: (input: {
+    date: string
+    inventoryItemId: string
+    tileDesignName: string
+    tileSize: string
+    damagedBoxes: number
+    reason: StockAdjustmentReason
+  }) => Promise<void>
+  stockAdjustments?: StockAdjustment[]
+  advanceBookings?: AdvanceBooking[]
 }
 
 function sanitizeDecimal(value: string): string | null {
@@ -57,6 +76,9 @@ export default function StockInventoryTab({
   onChangeInventory,
   savedBills = [],
   isEmployeeMode = false,
+  onLogDamagedStock,
+  stockAdjustments = [],
+  advanceBookings = [],
 }: StockInventoryTabProps) {
   // Add / Edit form state
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -93,6 +115,91 @@ export default function StockInventoryTab({
   const [deleteConfirmItem, setDeleteConfirmItem] =
     useState<InventoryItem | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  // Log Damaged / Broken modal state
+  const [showDamageModal, setShowDamageModal] = useState(false)
+  const [damageDate, setDamageDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  )
+  const [damageItemId, setDamageItemId] = useState('')
+  const [damageBoxes, setDamageBoxes] = useState('')
+  const [damageReason, setDamageReason] =
+    useState<StockAdjustmentReason>('Unloading')
+  const [damageError, setDamageError] = useState('')
+  const [isSavingDamage, setIsSavingDamage] = useState(false)
+
+  function openDamageModal() {
+    const firstInStock = inventory.find((i) => i.boxes > 0) ?? inventory[0]
+    setDamageDate(new Date().toISOString().slice(0, 10))
+    setDamageItemId(firstInStock?.id ?? '')
+    setDamageBoxes('')
+    setDamageReason('Unloading')
+    setDamageError('')
+    setShowDamageModal(true)
+  }
+
+  async function handleSubmitDamagedStock(e: React.FormEvent) {
+    e.preventDefault()
+    const targetItem = inventory.find((i) => i.id === damageItemId)
+    if (!targetItem) {
+      setDamageError('Please select a tile design.')
+      return
+    }
+    if (!/^\d+$/.test(damageBoxes.trim())) {
+      setDamageError('Damaged boxes must be a whole number.')
+      return
+    }
+    const boxesNum = Number(damageBoxes.trim())
+    if (!Number.isInteger(boxesNum) || boxesNum <= 0) {
+      setDamageError('Damaged boxes must be at least 1.')
+      return
+    }
+    if (boxesNum > targetItem.boxes) {
+      setDamageError(
+        `Cannot exceed available stock (${targetItem.boxes} boxes).`,
+      )
+      return
+    }
+
+    setDamageError('')
+    setIsSavingDamage(true)
+    try {
+      if (onLogDamagedStock) {
+        await onLogDamagedStock({
+          date: damageDate || new Date().toISOString().slice(0, 10),
+          inventoryItemId: targetItem.id,
+          tileDesignName: targetItem.name,
+          tileSize: targetItem.size,
+          damagedBoxes: boxesNum,
+          reason: damageReason,
+        })
+      } else {
+        const now = new Date().toISOString()
+        onChangeInventory(
+          inventory.map((item) =>
+            item.id === targetItem.id
+              ? {
+                  ...item,
+                  boxes: Math.max(0, item.boxes - boxesNum),
+                  updatedAt: now,
+                }
+              : item,
+          ),
+        )
+      }
+      setShowDamageModal(false)
+      showBanner(
+        'ok',
+        `Logged ${boxesNum} damaged ${boxesNum === 1 ? 'box' : 'boxes'} for ${targetItem.name} (${damageReason}).`,
+      )
+    } catch (err) {
+      setDamageError(
+        err instanceof Error ? err.message : 'Failed to log damaged stock.',
+      )
+    } finally {
+      setIsSavingDamage(false)
+    }
+  }
 
   function showBanner(type: 'ok' | 'err', text: string) {
     setBannerMsg({ type, text })
@@ -134,6 +241,21 @@ export default function StockInventoryTab({
     }
     return Array.from(set)
   }, [inventory])
+
+  const lockedByItemId = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const booking of advanceBookings) {
+      if (booking.status !== 'active') continue
+      for (const line of booking.items) {
+        if (!line.inventoryItemId) continue
+        const qty = Math.max(0, Math.floor(line.boxes) || 0)
+        if (qty > 0) {
+          map.set(line.inventoryItemId, (map.get(line.inventoryItemId) ?? 0) + qty)
+        }
+      }
+    }
+    return map
+  }, [advanceBookings])
 
   const filteredItems = useMemo(
     () =>
@@ -741,8 +863,30 @@ export default function StockInventoryTab({
               Showing <strong className="mono">{filteredItems.length}</strong>{' '}
               of <strong className="mono">{inventory.length}</strong> tile
               designs
+              {stockAdjustments.length > 0 && (
+                <>
+                  {' · '}
+                  <span style={{ color: 'var(--danger)' }}>
+                    {stockAdjustments.reduce(
+                      (s, a) => s + Math.max(0, a.damagedBoxes || 0),
+                      0,
+                    )}{' '}
+                    damaged logged
+                  </span>
+                </>
+              )}
             </p>
           </div>
+          {inventory.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-light btn-sm"
+              onClick={openDamageModal}
+            >
+              <AlertTriangle size={14} color="var(--danger)" />
+              Log Damaged / Broken
+            </button>
+          )}
         </div>
 
         <div className="card-body">
@@ -882,18 +1026,47 @@ export default function StockInventoryTab({
                           <span className="cat-pill">{item.category}</span>
                         </td>
                         <td data-label="Available Boxes" className="num">
-                          <span
-                            className={`stock-count-badge mono ${
-                              isOut ? 'out' : isLow ? 'low' : 'ok'
-                            }`}
-                          >
-                            {item.boxes}{' '}
-                            {item.itemType === 'general'
-                              ? item.unitLabel || 'units'
-                              : item.boxes === 1
-                                ? 'box'
-                                : 'boxes'}
-                          </span>
+                          {(() => {
+                            const lockedBoxes = lockedByItemId.get(item.id) ?? 0
+                            const unit =
+                              item.itemType === 'general'
+                                ? item.unitLabel || 'units'
+                                : item.boxes === 1
+                                  ? 'box'
+                                  : 'boxes'
+                            return (
+                              <div
+                                style={{
+                                  display: 'inline-flex',
+                                  flexDirection: 'column',
+                                  alignItems: 'flex-end',
+                                  gap: 4,
+                                }}
+                              >
+                                <span
+                                  className={`stock-count-badge mono ${
+                                    isOut ? 'out' : isLow ? 'low' : 'ok'
+                                  }`}
+                                >
+                                  Free to Sell: {item.boxes} {unit}
+                                </span>
+                                {lockedBoxes > 0 && (
+                                  <span
+                                    className="stock-count-badge mono low"
+                                    style={{
+                                      fontSize: '0.72rem',
+                                      background: '#fef3c7',
+                                      color: '#92400e',
+                                      border: '1px solid #fde68a',
+                                    }}
+                                    title={`Total physical boxes in godown: ${item.boxes + lockedBoxes}`}
+                                  >
+                                    Advance Locked: {lockedBoxes} · Total: {item.boxes + lockedBoxes}
+                                  </span>
+                                )}
+                              </div>
+                            )
+                          })()}
                         </td>
                         {!isEmployeeMode && (
                           <>
@@ -1014,6 +1187,133 @@ export default function StockInventoryTab({
           )}
         </div>
       </section>
+
+      {showDamageModal && (
+        <div
+          className="bill-modal-backdrop no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="damage-stock-title"
+        >
+          <div className="bill-modal-box" style={{ maxWidth: 460 }}>
+            <div className="bill-modal-header">
+              <div>
+                <div className="bill-modal-tag">Stock Adjustment</div>
+                <h3 id="damage-stock-title" style={{ margin: '4px 0 0' }}>
+                  Log Damaged / Broken
+                </h3>
+              </div>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Close damaged stock modal"
+                onClick={() => setShowDamageModal(false)}
+                disabled={isSavingDamage}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitDamagedStock}>
+              <div style={{ display: 'grid', gap: 12, marginTop: 8 }}>
+                <div>
+                  <label className="field-label" htmlFor="damage-date">
+                    Date
+                  </label>
+                  <input
+                    id="damage-date"
+                    type="date"
+                    value={damageDate}
+                    onChange={(e) => setDamageDate(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="field-label" htmlFor="damage-item">
+                    Tile / Item Design
+                  </label>
+                  <select
+                    id="damage-item"
+                    value={damageItemId}
+                    onChange={(e) => setDamageItemId(e.target.value)}
+                  >
+                    {inventory.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name} ({item.size}) — {item.boxes} boxes
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <div>
+                    <label className="field-label" htmlFor="damage-boxes">
+                      Damaged Boxes
+                    </label>
+                    <input
+                      id="damage-boxes"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="e.g. 2"
+                      value={damageBoxes}
+                      onChange={(e) => {
+                        const clean = sanitizeWholeInt(e.target.value)
+                        if (clean !== null) setDamageBoxes(clean)
+                      }}
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="field-label" htmlFor="damage-reason">
+                      Reason
+                    </label>
+                    <select
+                      id="damage-reason"
+                      value={damageReason}
+                      onChange={(e) =>
+                        setDamageReason(e.target.value as StockAdjustmentReason)
+                      }
+                    >
+                      {DAMAGE_REASONS.map((r) => (
+                        <option key={r} value={r}>
+                          {r}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {damageError && (
+                  <div className="form-error" role="alert">
+                    {damageError}
+                  </div>
+                )}
+              </div>
+
+              <div className="bill-modal-actions" style={{ marginTop: 16 }}>
+                <button
+                  type="button"
+                  className="btn btn-light"
+                  onClick={() => setShowDamageModal(false)}
+                  disabled={isSavingDamage}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={isSavingDamage}
+                >
+                  <AlertTriangle size={14} />
+                  {isSavingDamage ? 'Logging...' : 'Log Damaged Stock'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {deleteConfirmItem && !isEmployeeMode && (
         <div

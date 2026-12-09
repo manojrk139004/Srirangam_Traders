@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import Decimal from 'decimal.js'
-import { ArrowRight, Copy, RotateCcw, X } from 'lucide-react'
+import { ArrowRight, RotateCcw, X } from 'lucide-react'
 import {
   type BathroomCalculation,
   type BathroomState,
   buildPresetRowTypes,
-  buildWhatsAppQuoteText,
   calculateBathroom,
   type ConceptPresetKey,
-  createDefaultBathroomState,
+  createZeroBathroomState,
   formatBathDecimal,
   formatRowRanges,
   LAYER_ORDER,
@@ -61,7 +60,7 @@ interface BathroomConceptCalculatorProps {
 
 function buildLinkedInitialState(spec: LinkedBathroomSpec): BathroomState {
   return {
-    ...createDefaultBathroomState(),
+    ...createZeroBathroomState(),
     inputMode: 'rect',
     length: spec.lengthFt,
     breadth: spec.breadthFt,
@@ -85,7 +84,7 @@ export default function BathroomConceptCalculator({
   onProceedToBilling,
 }: BathroomConceptCalculatorProps) {
   const [standaloneState, setStandaloneState] = useState<BathroomState>(() =>
-    createDefaultBathroomState(),
+    createZeroBathroomState(),
   )
   const [statesByRoomId, setStatesByRoomId] = useState<
     Record<string, BathroomState>
@@ -324,32 +323,11 @@ export default function BathroomConceptCalculator({
     }))
   }
 
-  async function handleCopyWhatsApp() {
-    const text = buildWhatsAppQuoteText(state, calc)
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text)
-      } else {
-        const ta = document.createElement('textarea')
-        ta.value = text
-        ta.style.position = 'fixed'
-        ta.style.opacity = '0'
-        document.body.appendChild(ta)
-        ta.select()
-        document.execCommand('copy')
-        document.body.removeChild(ta)
-      }
-      showToast('WhatsApp quote copied!')
-    } catch {
-      showToast('Unable to copy automatically')
-    }
-  }
-
   function handleConfirmReset() {
     setState(
       activeLinkedRoom
         ? buildLinkedInitialState(activeLinkedRoom)
-        : createDefaultBathroomState(),
+        : createZeroBathroomState(),
     )
     setResetModalOpen(false)
     showToast('Bathroom calculator reset')
@@ -395,8 +373,8 @@ export default function BathroomConceptCalculator({
                 marginTop: 6,
               }}
             >
-              This will restore default bathroom dimensions (7×5 ft, 7 rows,
-              2.5×7 ft door) and clear all box rates.
+              This will reset all bathroom dimensions and deductions to 0 and
+              clear all box rates.
             </p>
             <div className="bath-modal-actions">
               <button
@@ -1539,16 +1517,8 @@ export default function BathroomConceptCalculator({
 
               <button
                 type="button"
-                className="bath-btn-whatsapp"
-                onClick={handleCopyWhatsApp}
-              >
-                <Copy size={17} />
-                Copy WhatsApp Quote Summary
-              </button>
-              <button
-                type="button"
                 className="btn btn-proceed mobile-full-btn"
-                style={{ width: '100%', marginTop: 10 }}
+                style={{ width: '100%', marginTop: 14 }}
                 disabled={
                   linkedBathrooms.length > 0 && includeAllFromEstimate
                     ? totalAllBathBoxes === 0
@@ -1588,13 +1558,6 @@ export default function BathroomConceptCalculator({
               {mobileParts.join(' • ')}
             </div>
           </div>
-          <button
-            type="button"
-            className="bath-btn-mobile-copy"
-            onClick={handleCopyWhatsApp}
-          >
-            Copy Quote
-          </button>
         </div>
       </div>
     </>

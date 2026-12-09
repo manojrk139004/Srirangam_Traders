@@ -18,15 +18,18 @@ import {
 } from 'lucide-react'
 import {
   computeBillAnalytics,
+  formatBillQuantitySummary,
   formatMonthLabel,
 } from '../lib/billAnalytics'
 import {
+  type AdvanceBooking,
   type EmployeeProfile,
   type ExpenseEntry,
   getBillCreditStatus,
   type InventoryItem,
   normalizeCreditPersonKey,
   type SavedBill,
+  type StockAdjustment,
   type TileReturnRecord,
 } from '../lib/inventoryStore'
 import CreditLedgerSection from './CreditLedgerSection'
@@ -41,6 +44,8 @@ interface BillSummaryTabProps {
   employees?: EmployeeProfile[]
   expenses?: ExpenseEntry[]
   tileReturns?: TileReturnRecord[]
+  advanceBookings?: AdvanceBooking[]
+  stockAdjustments?: StockAdjustment[]
   todayDate: string
   onRecordCreditPayment: (
     personKey: string,
@@ -58,6 +63,8 @@ export default function BillSummaryTab({
   employees = [],
   expenses = [],
   tileReturns = [],
+  advanceBookings = [],
+  stockAdjustments = [],
   todayDate,
   onRecordCreditPayment,
   onMarkCreditReminded,
@@ -82,6 +89,8 @@ export default function BillSummaryTab({
         employees,
         expenses,
         tileReturns,
+        advanceBookings,
+        stockAdjustments,
       }),
     [
       bills,
@@ -93,6 +102,8 @@ export default function BillSummaryTab({
       employees,
       expenses,
       tileReturns,
+      advanceBookings,
+      stockAdjustments,
     ],
   )
 
@@ -531,6 +542,8 @@ export default function BillSummaryTab({
             {formatINRExactTwoDecimals(
               report.monthOperations.operatingExpenses,
             )}
+            {report.monthDamagedCostLoss.gt(0) &&
+              ` − Damaged ${formatINRExactTwoDecimals(report.monthDamagedCostLoss)}`}
             {report.currentMonth.pendingCreditProfit.gt(0) &&
               ` · +${formatINRExactTwoDecimals(report.currentMonth.pendingCreditProfit)} unlocks on credit recovery`}
           </div>
@@ -550,6 +563,26 @@ export default function BillSummaryTab({
                 {formatINRExactTwoDecimals(report.yearPureNetInHand.abs())}
               </strong>
             </span>
+          </div>
+        </div>
+
+        {/* Active Advances Held (Standalone Held Liability KPI) */}
+        <div className="sum-kpi-card">
+          <div className="sum-kpi-top">
+            <span className="sum-kpi-label">Active Advances Held</span>
+            <Wallet size={16} color="var(--accent)" />
+          </div>
+          <div className="sum-kpi-val mono">
+            {formatINRExactTwoDecimals(report.activeAdvancesHeldTotal)}
+          </div>
+          <div className="sum-kpi-sub mono">
+            {report.activeAdvancesCount}{' '}
+            {report.activeAdvancesCount === 1
+              ? 'active booking'
+              : 'active bookings'}
+          </div>
+          <div className="sum-kpi-compare">
+            <span>Held liability · Not counted in Gross Sales or Profit</span>
           </div>
         </div>
       </div>
@@ -624,6 +657,23 @@ export default function BillSummaryTab({
                       boxes)
                     </div>
                   )}
+                {report.bestSellingGeneralItem && (
+                  <div className="spotlight-secondary">
+                    Top Hardware / General:{' '}
+                    <strong>{report.bestSellingGeneralItem.name}</strong> (
+                    <span className="mono">
+                      {report.bestSellingGeneralItem.boxesSold}{' '}
+                      {report.bestSellingGeneralItem.unitLabel || 'Qty'}
+                    </span>{' '}
+                    ·{' '}
+                    <span className="mono">
+                      {formatINRExactTwoDecimals(
+                        report.bestSellingGeneralItem.revenue,
+                      )}
+                    </span>
+                    )
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -677,7 +727,10 @@ export default function BillSummaryTab({
                     )}
                   </strong>
                   <span className="mono">
-                    {report.highestInvoiceInMonth.totalBoxes} boxes
+                    {formatBillQuantitySummary(
+                      report.highestInvoiceInMonth,
+                      inventory,
+                    )}
                   </span>
                 </div>
               </div>
@@ -1181,6 +1234,33 @@ export default function BillSummaryTab({
         onClearExternalOpen={() => setLedgerPersonToOpen(null)}
         displayPart="table-only"
       />
+
+      {/* Damaged Stock Bottom KPI */}
+      <section className="card" style={{ marginTop: 16 }}>
+        <div
+          className="card-body"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+            padding: '12px 16px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <AlertTriangle size={16} color="var(--danger)" />
+            <span className="mono" style={{ fontSize: '0.88rem', fontWeight: 600 }}>
+              Damaged Stock: {report.damagedBoxesTotal}{' '}
+              {report.damagedBoxesTotal === 1 ? 'Box' : 'Boxes'} | Cost Loss:{' '}
+              {formatINRExactTwoDecimals(report.damagedCostLossTotal)}
+            </span>
+          </div>
+          <span style={{ fontSize: '0.8rem', color: 'var(--ink-subtle)' }}>
+            Factory cost loss is deducted from Pure Net In Hand
+          </span>
+        </div>
+      </section>
 
       {/* Inspect Bill Modal */}
       {inspectBill && (
