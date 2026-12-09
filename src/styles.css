@@ -65,10 +65,19 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  position: sticky;
+  position: fixed;
+  left: 0;
   top: 0;
+  bottom: 0;
   height: 100vh;
   z-index: 30;
+}
+
+.arch-sidebar-top {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
 
 .arch-sidebar-brand {
@@ -228,6 +237,7 @@ body {
 .arch-main {
   flex: 1;
   min-width: 0;
+  margin-left: 260px;
   display: flex;
   flex-direction: column;
 }
@@ -324,6 +334,9 @@ body {
 @media (max-width: 1023px) {
   .arch-mobile-menu-btn {
     display: inline-flex;
+  }
+  .arch-main {
+    margin-left: 0;
   }
   .arch-sidebar {
     position: fixed;

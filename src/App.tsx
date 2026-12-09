@@ -1228,7 +1228,6 @@ export default function App() {
   }
 
   const activeAdvancesCount = advanceBookings.filter((b) => b.status === 'active').length
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine
 
   function selectTab(tab: AppTabId) {
     setActiveTab(tab)
@@ -1247,7 +1246,7 @@ export default function App() {
 
         {/* Architectural Left Sidebar (Stitch Screens B & C) */}
         <aside className={`arch-sidebar no-print ${sidebarOpen ? 'open' : ''}`} aria-label="Showroom navigation">
-          <div>
+          <div className="arch-sidebar-top">
             <button
               type="button"
               className="arch-sidebar-brand"
@@ -1373,13 +1372,6 @@ export default function App() {
                 </div>
               )}
             </nav>
-          </div>
-
-          <div className="arch-sidebar-footer">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              <span className={`arch-pwa-dot ${isOnline ? '' : 'offline'}`} aria-hidden="true" />
-              {isOnline ? 'Offline PWA • Synced' : 'Offline Mode'}
-            </span>
           </div>
         </aside>
 

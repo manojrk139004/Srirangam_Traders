@@ -30,8 +30,6 @@ export default function LoginScreen() {
   const [roleHint, setRoleHint] = useState<'owner' | 'staff'>('owner')
 
   const displayError = localError || error
-  const isOnline =
-    typeof navigator === 'undefined' ? true : navigator.onLine
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -86,14 +84,6 @@ export default function LoginScreen() {
                 </div>
               </div>
             </div>
-
-            <span className="login-hero-pwa-pill" role="status">
-              <span
-                className={`arch-pwa-dot ${isOnline ? '' : 'offline'}`}
-                aria-hidden="true"
-              />
-              {isOnline ? 'Offline-Ready PWA • Synced' : 'Offline Mode • Local Cache'}
-            </span>
           </header>
 
           <div className="login-hero-bottom">
