@@ -1730,6 +1730,7 @@ export default function BillingTab({
         {/* Recent Bills List */}
         <RecentBillsList
           savedBills={savedBills}
+          inventory={inventory}
           isEmployeeMode={isEmployeeMode}
           onOpenLedger={(pk) => setLedgerPersonToOpen(pk)}
           onViewBill={(bill) => setPopupBill(bill)}

@@ -188,8 +188,17 @@ export function formatBillQuantitySummary(
     return `${tileBoxes} ${tileBoxes === 1 ? 'box' : 'boxes'}`
   }
   if (generalQty > 0 && tileBoxes === 0) {
-    const unit =
+    const rawUnit =
       generalUnits.size === 1 ? Array.from(generalUnits)[0] : 'qty'
+    const unit =
+      generalQty > 1 &&
+      rawUnit !== 'qty' &&
+      rawUnit.toLowerCase() !== 'kg' &&
+      !rawUnit.endsWith('s')
+        ? rawUnit === 'Box'
+          ? 'Boxes'
+          : `${rawUnit}s`
+        : rawUnit
     return `${generalQty} ${unit}`
   }
   if (tileBoxes > 0 && generalQty > 0) {

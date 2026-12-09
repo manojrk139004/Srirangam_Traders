@@ -8,8 +8,10 @@ import {
   Search,
   Trash2,
 } from 'lucide-react'
+import { formatBillQuantitySummary } from '../lib/billAnalytics'
 import {
   getBillCreditStatus,
+  type InventoryItem,
   normalizeCreditPersonKey,
   type SavedBill,
 } from '../lib/inventoryStore'
@@ -20,6 +22,7 @@ import {
 
 interface RecentBillsListProps {
   savedBills: SavedBill[]
+  inventory?: InventoryItem[]
   isEmployeeMode?: boolean
   onOpenLedger: (personKey: string) => void
   onViewBill: (bill: SavedBill) => void
@@ -50,6 +53,7 @@ function formatWhatsAppDigits(rawPhone: string): string | null {
 
 export default function RecentBillsList({
   savedBills,
+  inventory = [],
   isEmployeeMode = false,
   onOpenLedger,
   onViewBill,
@@ -140,7 +144,7 @@ export default function RecentBillsList({
                 <th>Date</th>
                 <th>Customer &amp; Village</th>
                 <th>Payment</th>
-                <th className="num">Boxes</th>
+                <th className="num">Qty / Units</th>
                 <th className="num">Grand Total</th>
                 <th className="num">Actions</th>
               </tr>
@@ -296,10 +300,10 @@ export default function RecentBillsList({
                     </td>
                     <td
                       className="num mono"
-                      data-label="Boxes"
+                      data-label="Qty / Units"
                       style={{ fontWeight: 700 }}
                     >
-                      {bill.totalBoxes}
+                      {formatBillQuantitySummary(bill, inventory)}
                     </td>
                     <td
                       className="num mono"

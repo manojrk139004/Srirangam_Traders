@@ -8,7 +8,7 @@ import {
   Receipt,
   RotateCcw,
 } from 'lucide-react'
-import { computeBillAnalytics } from '../lib/billAnalytics'
+import { computeBillAnalytics, formatBillQuantitySummary } from '../lib/billAnalytics'
 import {
   type AdvanceBooking,
   type EmployeeProfile,
@@ -204,7 +204,7 @@ export default function HomeTab({
             )}
           </div>
           <div style={{ fontSize: '0.76rem', fontWeight: 500, color: 'var(--ink-subtle)' }}>
-            {report.today.billCount} {report.today.billCount === 1 ? 'bill' : 'bills'} · {report.today.boxes} boxes closed
+            {report.today.billCount} {report.today.billCount === 1 ? 'bill' : 'bills'} · {report.today.boxes} units closed
           </div>
         </article>
 
@@ -419,7 +419,7 @@ export default function HomeTab({
                   <tr>
                     <th>Bill Serial</th>
                     <th>Customer &amp; Village</th>
-                    <th>Boxes</th>
+                    <th>Qty / Units</th>
                     <th>Settlement</th>
                     <th style={{ textAlign: 'right' }}>Total</th>
                   </tr>
@@ -445,7 +445,7 @@ export default function HomeTab({
                         </td>
                         <td>
                           <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--ink-subtle)' }}>
-                            {b.totalBoxes} Bx
+                            {formatBillQuantitySummary(b, inventory)}
                           </span>
                         </td>
                         <td>
