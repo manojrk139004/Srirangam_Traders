@@ -7,7 +7,9 @@ import {
   useState,
 } from 'react'
 import {
+  browserSessionPersistence,
   onAuthStateChanged,
+  setPersistence,
   signInWithEmailAndPassword,
   signOut,
   type User,
@@ -64,6 +66,22 @@ function mapAuthError(err: unknown): string {
   return 'Sign-in failed. Please try again.'
 }
 
+const ACTIVE_SESSION_KEY = 'srt_active_session'
+
+function getNext10PmCutoffMs(nowMs: number): number {
+  const dt = new Date(nowMs)
+  const tenPmToday = new Date(
+    dt.getFullYear(),
+    dt.getMonth(),
+    dt.getDate(),
+    22,
+    0,
+    0,
+    0,
+  ).getTime()
+  return nowMs < tenPmToday ? tenPmToday : tenPmToday + 24 * 60 * 60 * 1000
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [role, setRole] = useState<UserRole | null>(null)
@@ -82,9 +100,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     const firestore = db
+    const firebaseAuth = auth
     let cancelled = false
 
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+    void setPersistence(firebaseAuth, browserSessionPersistence).catch(() => {
+      // Ignore persistence setup error in restricted storage environments
+    })
+
+    const unsubscribe = onAuthStateChanged(firebaseAuth, async (nextUser) => {
       if (cancelled) return
 
       if (!nextUser) {
@@ -94,6 +117,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setError(null)
         setLoading(false)
         return
+      }
+
+      // Enforce session-only login across browser/PWA close & reopen
+      try {
+        if (window.sessionStorage.getItem(ACTIVE_SESSION_KEY) !== '1') {
+          await signOut(firebaseAuth)
+          return
+        }
+      } catch {
+        // Ignore sessionStorage access errors
       }
 
       setUser(nextUser)
@@ -148,6 +181,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // Auto log out every day at 10:00 PM (22:00 local time)
+  useEffect(() => {
+    if (!isFirebaseConfigured || !auth || !user) return
+    const firebaseAuth = auth
+    const cutoffMs = getNext10PmCutoffMs(Date.now())
+
+    const performAutoLogout = () => {
+      try {
+        window.sessionStorage.removeItem(ACTIVE_SESSION_KEY)
+      } catch {
+        // Ignore storage errors
+      }
+      void signOut(firebaseAuth)
+    }
+
+    const checkCutoff = () => {
+      if (Date.now() >= cutoffMs) {
+        performAutoLogout()
+      }
+    }
+
+    const delayMs = Math.max(1000, cutoffMs - Date.now())
+    const timeoutId = window.setTimeout(performAutoLogout, delayMs)
+    const intervalId = window.setInterval(checkCutoff, 30_000)
+    window.addEventListener('focus', checkCutoff)
+    document.addEventListener('visibilitychange', checkCutoff)
+
+    return () => {
+      window.clearTimeout(timeoutId)
+      window.clearInterval(intervalId)
+      window.removeEventListener('focus', checkCutoff)
+      document.removeEventListener('visibilitychange', checkCutoff)
+    }
+  }, [user?.uid])
+
   const signIn = useCallback(async (email: string, password: string) => {
     if (!isFirebaseConfigured || !auth) {
       const msg =
@@ -158,8 +226,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     setError(null)
     try {
+      await setPersistence(auth, browserSessionPersistence)
+      try {
+        window.sessionStorage.setItem(ACTIVE_SESSION_KEY, '1')
+      } catch {
+        // Ignore storage errors
+      }
       await signInWithEmailAndPassword(auth, email.trim(), password)
     } catch (err) {
+      try {
+        window.sessionStorage.removeItem(ACTIVE_SESSION_KEY)
+      } catch {
+        // Ignore storage errors
+      }
       const msg = mapAuthError(err)
       setError(msg)
       throw new Error(msg)
@@ -167,6 +246,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const signOutUser = useCallback(async () => {
+    try {
+      window.sessionStorage.removeItem(ACTIVE_SESSION_KEY)
+    } catch {
+      // Ignore storage errors
+    }
     if (!auth) {
       setUser(null)
       setRole(null)

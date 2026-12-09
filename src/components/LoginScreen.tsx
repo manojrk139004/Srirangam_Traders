@@ -18,6 +18,8 @@ export default function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
+  const [emailReadOnly, setEmailReadOnly] = useState(true)
+  const [passReadOnly, setPassReadOnly] = useState(true)
 
   const displayError = localError || error
 
@@ -142,6 +144,7 @@ export default function LoginScreen() {
           ) : (
             <form
               onSubmit={handleSubmit}
+              autoComplete="off"
               noValidate
               style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
             >
@@ -183,8 +186,11 @@ export default function LoginScreen() {
                   />
                   <input
                     id="login-email"
+                    name="srt_email_field"
                     type="email"
-                    autoComplete="email"
+                    autoComplete="off"
+                    readOnly={emailReadOnly}
+                    onFocus={() => setEmailReadOnly(false)}
                     className="login-input"
                     placeholder="you@srirangamtraders.in"
                     value={email}
@@ -214,8 +220,11 @@ export default function LoginScreen() {
                   />
                   <input
                     id="login-password"
+                    name="srt_pass_field"
                     type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
+                    autoComplete="new-password"
+                    readOnly={passReadOnly}
+                    onFocus={() => setPassReadOnly(false)}
                     className="login-input"
                     placeholder="Enter password"
                     value={password}
