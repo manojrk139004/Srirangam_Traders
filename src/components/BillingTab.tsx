@@ -34,7 +34,6 @@ import {
   type InventoryItem,
   matchTilesByPrefix,
   normalizeCreditPersonKey,
-  type PaymentMode,
   type ProfitThresholdTier,
   type SavedBill,
   STANDARD_TILE_SIZES,
@@ -1515,7 +1514,7 @@ export default function BillingTab({
                       </strong>
                     </div>
                   )}
-                  {showSplitFields && (
+                  {form.isCreditBill && (
                     <>
                       <div className="stat-item">
                         <span>Paying Now (Cash + UPI)</span>
