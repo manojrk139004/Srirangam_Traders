@@ -332,6 +332,10 @@ body {
 }
 
 @media (max-width: 1023px) {
+  .arch-layout,
+  .arch-main {
+    overflow-x: hidden;
+  }
   .arch-mobile-menu-btn {
     display: inline-flex;
   }
@@ -345,6 +349,7 @@ body {
     transform: translateX(-100%);
     transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
     box-shadow: var(--shadow-lg);
+    z-index: 80;
   }
   .arch-sidebar.open {
     transform: translateX(0);
@@ -353,14 +358,30 @@ body {
     display: block;
     position: fixed;
     inset: 0;
-    background: rgba(26, 29, 31, 0.42);
-    z-index: 25;
+    background: rgba(26, 29, 31, 0.46);
+    backdrop-filter: blur(2px);
+    z-index: 75;
   }
   .arch-header {
-    padding: 0 16px;
+    height: 58px;
+    padding: 0 14px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+  .arch-header-title {
+    font-size: 1rem;
+  }
+  .arch-header-right {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .arch-pill {
+    padding: 4px 10px;
+    font-size: 0.72rem;
   }
   .arch-content {
-    padding: 20px 16px 64px;
+    padding: 16px 14px calc(92px + env(safe-area-inset-bottom));
   }
 }
 
@@ -3936,7 +3957,7 @@ body {
     justify-content: center;
   }
 
-  /* Sticky Bottom Navigation Bar */
+  /* Sticky Frosted Bottom Navigation Bar */
   .mobile-bottom-nav {
     display: flex;
     position: fixed;
@@ -3944,13 +3965,15 @@ body {
     right: 0;
     bottom: 0;
     z-index: 70;
-    background: var(--surface, #fff);
-    border-top: 1px solid var(--border, #e5e0d8);
-    box-shadow: 0 -4px 20px rgba(28, 25, 23, 0.1);
-    padding: 6px 6px calc(8px + env(safe-area-inset-bottom));
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -6px 24px rgba(26, 29, 31, 0.08);
+    padding: 6px 8px calc(8px + env(safe-area-inset-bottom));
     align-items: center;
     justify-content: space-around;
-    gap: 2px;
+    gap: 4px;
   }
 
   .mobile-bottom-btn {
@@ -3962,22 +3985,22 @@ body {
     align-items: center;
     justify-content: center;
     gap: 3px;
-    padding: 6px 2px;
+    padding: 6px 4px;
     border: none;
     border-radius: 12px;
     background: transparent;
-    color: var(--ink-muted, #57534e);
+    color: var(--ink-subtle);
     font-family: inherit;
-    font-size: 0.7rem;
+    font-size: 0.69rem;
     font-weight: 600;
     line-height: 1.1;
     cursor: pointer;
-    transition: background 0.15s, color 0.15s;
+    transition: background 120ms ease-out, color 120ms ease-out;
   }
 
   .mobile-bottom-btn.active {
-    background: var(--accent-tint, #FFF7F4);
-    color: var(--accent-hover, #A23E18);
+    background: var(--accent-soft);
+    color: var(--accent-hover);
   }
 
   /* Mobile "More" Bottom Sheet */
@@ -4350,13 +4373,14 @@ body {
 
 .home-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(1, minmax(0, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 @media (min-width: 640px) {
   .home-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
   }
 }
 
@@ -4428,19 +4452,72 @@ body {
 
 .home-quick-grid {
   display: grid;
-  grid-template-columns: repeat(1, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 @media (min-width: 640px) {
   .home-quick-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
   }
 }
 
 @media (min-width: 1200px) {
   .home-quick-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 639px) {
+  .home-arch-wrap {
+    gap: 20px;
+  }
+  .home-kpi-card {
+    padding: 14px;
+    gap: 10px;
+    border-radius: 14px;
+  }
+  .home-kpi-hero {
+    font-size: 1.12rem;
+  }
+  .home-quick-card {
+    padding: 14px;
+    gap: 10px;
+    border-radius: 14px;
+  }
+  .home-quick-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+  }
+  .home-table th,
+  .home-table td {
+    padding: 10px 12px;
+    font-size: 0.78rem;
+  }
+  .login-hero-col {
+    padding: 12px 14px 0;
+  }
+  .login-hero-card {
+    min-height: auto;
+    padding: 18px 18px;
+    border-radius: 14px;
+  }
+  .login-hero-bottom {
+    padding-top: 14px;
+    gap: 10px;
+  }
+  .login-hero-sub,
+  .login-hero-meta {
+    display: none;
+  }
+  .login-panel-col {
+    padding: 12px 14px 28px;
+  }
+  .login-card {
+    padding: 22px 18px;
+    gap: 16px;
   }
 }
 

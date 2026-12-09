@@ -2347,6 +2347,19 @@ export default function App() {
 
       {/* Mobile Bottom Navigation Bar */}
       <nav className="mobile-bottom-nav no-print" aria-label="Mobile quick navigation">
+        {isOwner && (
+          <button
+            type="button"
+            className={`mobile-bottom-btn ${activeTab === 'home' ? 'active' : ''}`}
+            onClick={() => {
+              setMobileMoreOpen(false)
+              setActiveTab('home')
+            }}
+          >
+            <Home size={19} />
+            <span>Home</span>
+          </button>
+        )}
         <button
           type="button"
           className={`mobile-bottom-btn ${activeTab === 'billing' ? 'active' : ''}`}
@@ -2358,48 +2371,29 @@ export default function App() {
           <Receipt size={19} />
           <span>Billing</span>
         </button>
-        {isOwner ? (
-          <button
-            type="button"
-            className={`mobile-bottom-btn ${activeTab === 'drafts' ? 'active' : ''}`}
-            onClick={() => {
-              setMobileMoreOpen(false)
-              setActiveTab('drafts')
-            }}
-          >
-            <ClipboardCheck size={19} />
-            <span>
-              Drafts{pendingDraftsCount > 0 ? ` (${pendingDraftsCount})` : ''}
-            </span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            className={`mobile-bottom-btn ${activeTab === 'drafts' ? 'active' : ''}`}
-            onClick={() => {
-              setMobileMoreOpen(false)
-              setActiveTab('drafts')
-            }}
-          >
-            <ClipboardCheck size={19} />
-            <span>
-              Drafts{pendingDraftsCount > 0 ? ` (${pendingDraftsCount})` : ''}
-            </span>
-          </button>
-        )}
-        {isOwner ? (
-          <button
-            type="button"
-            className={`mobile-bottom-btn ${activeTab === 'inventory' ? 'active' : ''}`}
-            onClick={() => {
-              setMobileMoreOpen(false)
-              setActiveTab('inventory')
-            }}
-          >
-            <Package size={19} />
-            <span>Stock</span>
-          </button>
-        ) : (
+        <button
+          type="button"
+          className={`mobile-bottom-btn ${activeTab === 'advances' ? 'active' : ''}`}
+          onClick={() => {
+            setMobileMoreOpen(false)
+            setActiveTab('advances')
+          }}
+        >
+          <BookmarkCheck size={19} />
+          <span>Advances</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-bottom-btn ${activeTab === 'inventory' ? 'active' : ''}`}
+          onClick={() => {
+            setMobileMoreOpen(false)
+            setActiveTab('inventory')
+          }}
+        >
+          <Package size={19} />
+          <span>Stock</span>
+        </button>
+        {!isOwner && (
           <button
             type="button"
             className={`mobile-bottom-btn ${activeTab === 'rooms' ? 'active' : ''}`}
@@ -2410,19 +2404,6 @@ export default function App() {
           >
             <Layers size={19} />
             <span>Estimate</span>
-          </button>
-        )}
-        {!isOwner && (
-          <button
-            type="button"
-            className={`mobile-bottom-btn ${activeTab === 'inventory' ? 'active' : ''}`}
-            onClick={() => {
-              setMobileMoreOpen(false)
-              setActiveTab('inventory')
-            }}
-          >
-            <Package size={19} />
-            <span>Stock</span>
           </button>
         )}
         {!isOwner && (
