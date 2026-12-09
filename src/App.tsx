@@ -13,11 +13,13 @@ import {
   Home,
   Layers,
   LogOut,
+  Menu,
   MoreHorizontal,
   Package,
   Plus,
   Receipt,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -204,6 +206,7 @@ export default function App() {
     useState<EstimatorSnapshotData | null>(null)
   const [editingDraft, setEditingDraft] = useState<DraftBillRecord | null>(null)
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
   const fullBackupInputRef = useRef<HTMLInputElement | null>(null)
 
   const {
@@ -1209,222 +1212,272 @@ export default function App() {
     return <LoginScreen />
   }
 
+  const tabTitleMap: Record<AppTabId, string> = {
+    home: 'Showroom Overview',
+    billing: 'Counter Billing',
+    advances: 'Advance Bookings & Stock Lock',
+    returns: 'Returns & Tile Exchange',
+    inventory: 'Godown Inventory',
+    rooms: 'Room Box Calculator',
+    bathroom: 'Bathroom 3D Concept',
+    drafts: 'Drafts & Approvals',
+    summary: 'Owner Analytics & Credit',
+    expenses: 'Expenses & Payroll',
+    gstTally: 'GST Tally',
+    houseContracts: 'House Contracts',
+  }
+
+  const activeAdvancesCount = advanceBookings.filter((b) => b.status === 'active').length
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine
+
+  function selectTab(tab: AppTabId) {
+    setActiveTab(tab)
+    setSidebarOpen(false)
+  }
+
   return (
     <>
-      <div className="app-shell">
-        {/* Top Bar */}
-        <header className="topbar no-print">
-          <button
-            type="button"
-            className="brand brand-btn"
-            onClick={() => setActiveTab(isOwner ? 'home' : 'billing')}
-          >
-            <div className="brand-mark">
-              <Grid2x2 size={20} />
-            </div>
-            <div style={{ textAlign: 'left' }}>
-              <h1>Sri Rangam Traders</h1>
-              <p className="desktop-only">Pavagada · Tiles Showroom &amp; Godown</p>
-            </div>
-          </button>
+      <div className="arch-layout">
+        {/* Mobile Sidebar Backdrop */}
+        <div
+          className={`arch-sidebar-backdrop no-print ${sidebarOpen ? 'open' : ''}`}
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
 
-          <div className="topbar-actions">
-            {isOwner && (activeTab === 'home' || activeTab === 'summary') && (
-              <>
-                <input
-                  ref={fullBackupInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  style={{ display: 'none' }}
-                  onChange={handleRestoreBackupFile}
-                />
-                <button
-                  type="button"
-                  className="btn btn-outline-light desktop-only"
-                  onClick={() => fullBackupInputRef.current?.click()}
-                  title="Restore Full Shop Backup (Tiles, Bills & Credit Khata)"
-                >
-                  <Upload size={15} />
-                  Restore
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-outline-light desktop-only"
-                  onClick={handleExportFullBackup}
-                  title="Download Full Shop Backup (.json)"
-                >
-                  <Download size={15} />
-                  Backup Shop
-                </button>
-              </>
-            )}
-            {activeTab === 'rooms' && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-outline-light desktop-only"
-                  onClick={handleResetAll}
-                  title="Start a fresh estimate"
-                >
-                  <RotateCcw size={15} />
-                  Reset
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-proceed desktop-only"
-                  onClick={handleProceedFromRooms}
-                  disabled={summary.validRoomCount === 0}
-                >
-                  Proceed to Billing
-                  <ArrowRight size={15} />
-                </button>
-              </>
-            )}
-            <div className="topbar-user-pill" title={user.email || displayName || ''}>
-              <span
-                className={`topbar-user-dot ${isOwner ? 'is-owner' : 'is-staff'}`}
-                aria-hidden="true"
-              />
-              <span className="topbar-user-email">
-                {user.email || displayName}
-              </span>
-            </div>
+        {/* Architectural Left Sidebar (Stitch Screens B & C) */}
+        <aside className={`arch-sidebar no-print ${sidebarOpen ? 'open' : ''}`} aria-label="Showroom navigation">
+          <div>
             <button
               type="button"
-              className="btn btn-outline-light topbar-signout-btn"
-              onClick={() => void signOutUser()}
-              title="Sign Out"
-              aria-label="Sign Out"
+              className="arch-sidebar-brand"
+              onClick={() => selectTab(isOwner ? 'home' : 'billing')}
             >
-              <LogOut size={15} />
-              <span className="desktop-only">Sign Out</span>
+              <div className="arch-brand-crest">
+                <Grid2x2 size={19} />
+              </div>
+              <div>
+                <div className="arch-brand-title">Sri Rangam Traders</div>
+                <div className="arch-brand-sub">Pavagada Showroom</div>
+              </div>
             </button>
+
+            <nav className="arch-nav">
+              <div className="arch-nav-group">
+                <span className="arch-nav-label">Core Counter</span>
+                {isOwner && (
+                  <button
+                    type="button"
+                    className={`arch-nav-item ${activeTab === 'home' ? 'active' : ''}`}
+                    onClick={() => selectTab('home')}
+                  >
+                    <span className="arch-nav-item-left"><Home size={17} /> Home</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`arch-nav-item ${activeTab === 'billing' ? 'active' : ''}`}
+                  onClick={() => selectTab('billing')}
+                >
+                  <span className="arch-nav-item-left"><Receipt size={17} /> Billing</span>
+                  {billItems.length > 0 && <span className="arch-nav-badge">{billItems.length}</span>}
+                </button>
+                <button
+                  type="button"
+                  className={`arch-nav-item ${activeTab === 'advances' ? 'active' : ''}`}
+                  onClick={() => selectTab('advances')}
+                >
+                  <span className="arch-nav-item-left"><BookmarkCheck size={17} /> Advances</span>
+                  {activeAdvancesCount > 0 && <span className="arch-nav-badge">{activeAdvancesCount}</span>}
+                </button>
+                <button
+                  type="button"
+                  className={`arch-nav-item ${activeTab === 'returns' ? 'active' : ''}`}
+                  onClick={() => selectTab('returns')}
+                >
+                  <span className="arch-nav-item-left"><RotateCcw size={17} /> Returns &amp; Exchange</span>
+                </button>
+                <button
+                  type="button"
+                  className={`arch-nav-item ${activeTab === 'inventory' ? 'active' : ''}`}
+                  onClick={() => selectTab('inventory')}
+                >
+                  <span className="arch-nav-item-left"><Package size={17} /> Inventory</span>
+                  {lowStockCount > 0 && <span className="arch-nav-badge warn">{lowStockCount}</span>}
+                </button>
+                <button
+                  type="button"
+                  className={`arch-nav-item ${activeTab === 'rooms' ? 'active' : ''}`}
+                  onClick={() => selectTab('rooms')}
+                >
+                  <span className="arch-nav-item-left"><Layers size={17} /> Room Estimate</span>
+                </button>
+                <button
+                  type="button"
+                  className={`arch-nav-item ${activeTab === 'bathroom' ? 'active' : ''}`}
+                  onClick={() => selectTab('bathroom')}
+                >
+                  <span className="arch-nav-item-left"><Bath size={17} /> Bathroom 3D</span>
+                </button>
+                {!isOwner && (
+                  <button
+                    type="button"
+                    className={`arch-nav-item ${activeTab === 'drafts' ? 'active' : ''}`}
+                    onClick={() => selectTab('drafts')}
+                  >
+                    <span className="arch-nav-item-left"><ClipboardCheck size={17} /> Drafts</span>
+                    {pendingDraftsCount > 0 && <span className="arch-nav-badge warn">{pendingDraftsCount}</span>}
+                  </button>
+                )}
+              </div>
+
+              {isOwner && (
+                <div className="arch-nav-group">
+                  <span className="arch-nav-label">Owner Management</span>
+                  <button
+                    type="button"
+                    className={`arch-nav-item ${activeTab === 'drafts' ? 'active' : ''}`}
+                    onClick={() => selectTab('drafts')}
+                  >
+                    <span className="arch-nav-item-left"><ClipboardCheck size={17} /> Drafts &amp; Approvals</span>
+                    {pendingDraftsCount > 0 && <span className="arch-nav-badge warn">{pendingDraftsCount}</span>}
+                  </button>
+                  <button
+                    type="button"
+                    className={`arch-nav-item ${activeTab === 'summary' ? 'active' : ''}`}
+                    onClick={() => selectTab('summary')}
+                  >
+                    <span className="arch-nav-item-left"><BarChart3 size={17} /> Analytics &amp; Credit</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`arch-nav-item ${activeTab === 'expenses' ? 'active' : ''}`}
+                    onClick={() => selectTab('expenses')}
+                  >
+                    <span className="arch-nav-item-left"><Users size={17} /> Expenses &amp; Payroll</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`arch-nav-item ${activeTab === 'gstTally' ? 'active' : ''}`}
+                    onClick={() => selectTab('gstTally')}
+                  >
+                    <span className="arch-nav-item-left"><FileSpreadsheet size={17} /> GST Tally</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`arch-nav-item ${activeTab === 'houseContracts' ? 'active' : ''}`}
+                    onClick={() => selectTab('houseContracts')}
+                  >
+                    <span className="arch-nav-item-left"><Building2 size={17} /> House Contracts</span>
+                  </button>
+                </div>
+              )}
+            </nav>
           </div>
-        </header>
 
-        {/* Main Navigation Tabs */}
-        <nav className="mode-tabs no-print" aria-label="Main navigation">
-          {isOwner && (
-            <button
-              type="button"
-              className={`mode-tab ${activeTab === 'home' ? 'active' : ''}`}
-              onClick={() => setActiveTab('home')}
-            >
-              <Home size={16} />
-              Home
-            </button>
-          )}
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'rooms' ? 'active' : ''}`}
-            onClick={() => setActiveTab('rooms')}
-          >
-            <Layers size={16} />
-            Estimate
-          </button>
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'bathroom' ? 'active' : ''}`}
-            onClick={() => setActiveTab('bathroom')}
-          >
-            <Bath size={16} />
-            Bathroom
-          </button>
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'billing' ? 'active' : ''}`}
-            onClick={() => setActiveTab('billing')}
-          >
-            <Receipt size={16} />
-            Billing
-            {billItems.length > 0 && (
-              <span className="mode-tab-badge">{billItems.length}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'advances' ? 'active' : ''}`}
-            onClick={() => setActiveTab('advances')}
-          >
-            <BookmarkCheck size={16} />
-            Advances
-            {advanceBookings.filter((b) => b.status === 'active').length > 0 && (
-              <span className="mode-tab-badge">
-                {advanceBookings.filter((b) => b.status === 'active').length}
+          <div className="arch-sidebar-footer">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <span className={`arch-pwa-dot ${isOnline ? '' : 'offline'}`} aria-hidden="true" />
+              {isOnline ? 'Offline PWA • Synced' : 'Offline Mode'}
+            </span>
+          </div>
+        </aside>
+
+        {/* Main Workspace Column */}
+        <div className="arch-main">
+          <header className="arch-header no-print">
+            <div className="arch-header-left">
+              <button
+                type="button"
+                className="arch-mobile-menu-btn"
+                aria-label="Open navigation menu"
+                onClick={() => setSidebarOpen(true)}
+              >
+                <Menu size={18} />
+              </button>
+              <h1 className="arch-header-title">{tabTitleMap[activeTab]}</h1>
+            </div>
+
+            <div className="arch-header-right">
+              {isOwner && (activeTab === 'home' || activeTab === 'summary') && (
+                <>
+                  <input
+                    ref={fullBackupInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: 'none' }}
+                    onChange={handleRestoreBackupFile}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-light btn-xs desktop-only"
+                    onClick={() => fullBackupInputRef.current?.click()}
+                    title="Restore Full Shop Backup (Tiles, Bills & Credit Khata)"
+                  >
+                    <Upload size={14} />
+                    Restore
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-light btn-xs desktop-only"
+                    onClick={handleExportFullBackup}
+                    title="Download Full Shop Backup (.json)"
+                  >
+                    <Download size={14} />
+                    Backup
+                  </button>
+                </>
+              )}
+              {activeTab === 'rooms' && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-light btn-xs desktop-only"
+                    onClick={handleResetAll}
+                    title="Start a fresh estimate"
+                  >
+                    <RotateCcw size={14} />
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs desktop-only"
+                    onClick={handleProceedFromRooms}
+                    disabled={summary.validRoomCount === 0}
+                  >
+                    Proceed to Billing
+                    <ArrowRight size={14} />
+                  </button>
+                </>
+              )}
+
+              <span className="arch-pill mono desktop-only" title="Active paper bill serial">
+                <Receipt size={14} color="var(--accent-hover)" />
+                Paper Bill Sync: #{nextInvoiceSerial}
               </span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'drafts' ? 'active' : ''}`}
-            onClick={() => setActiveTab('drafts')}
-          >
-            <ClipboardCheck size={16} />
-            Drafts
-            {pendingDraftsCount > 0 && (
-              <span className="mode-tab-badge warn">{pendingDraftsCount}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'returns' ? 'active' : ''}`}
-            onClick={() => setActiveTab('returns')}
-          >
-            <RotateCcw size={16} />
-            Returns
-          </button>
-          <button
-            type="button"
-            className={`mode-tab ${activeTab === 'inventory' ? 'active' : ''}`}
-            onClick={() => setActiveTab('inventory')}
-          >
-            <Package size={16} />
-            Inventory
-            {lowStockCount > 0 && (
-              <span className="mode-tab-badge warn">{lowStockCount}</span>
-            )}
-          </button>
-          {isOwner && (
-            <button
-              type="button"
-              className={`mode-tab ${activeTab === 'expenses' ? 'active' : ''}`}
-              onClick={() => setActiveTab('expenses')}
-            >
-              <Users size={16} />
-              Expenses
-            </button>
-          )}
-          {isOwner && (
-            <button
-              type="button"
-              className={`mode-tab ${activeTab === 'summary' ? 'active' : ''}`}
-              onClick={() => setActiveTab('summary')}
-            >
-              <BarChart3 size={16} />
-              Summary
-            </button>
-          )}
-          {isOwner && (
-            <button
-              type="button"
-              className={`mode-tab ${activeTab === 'gstTally' ? 'active' : ''}`}
-              onClick={() => setActiveTab('gstTally')}
-            >
-              <FileSpreadsheet size={16} />
-              GST Tally
-            </button>
-          )}
-          {isOwner && (
-            <button
-              type="button"
-              className={`mode-tab ${activeTab === 'houseContracts' ? 'active' : ''}`}
-              onClick={() => setActiveTab('houseContracts')}
-            >
-              <Building2 size={16} />
-              House Contracts
-            </button>
-          )}
-        </nav>
+
+              <span
+                className={`arch-pill ${isOwner ? 'role-owner' : 'role-staff'}`}
+                title={user.email || displayName || ''}
+              >
+                <ShieldCheck size={14} />
+                {isOwner ? 'Owner' : 'Floor Staff'}
+              </span>
+
+              <button
+                type="button"
+                className="btn btn-light btn-xs"
+                onClick={() => void signOutUser()}
+                title="Sign Out"
+                aria-label="Sign Out"
+              >
+                <LogOut size={14} />
+                <span className="desktop-only">Sign Out</span>
+              </button>
+            </div>
+          </header>
+
+          <main className="arch-content">
 
         {isOwner && expiredAdvancesPrompt.length > 0 && (
           <div
@@ -2272,6 +2325,8 @@ export default function App() {
         {isOwner && activeTab === 'gstTally' && <GstTallyTab />}
 
         {isOwner && activeTab === 'houseContracts' && <HouseContractsTab />}
+          </main>
+        </div>
       </div>
 
       {/* Owner In-App Push Notification Toasts */}

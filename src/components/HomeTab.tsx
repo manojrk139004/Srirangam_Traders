@@ -1,14 +1,12 @@
 import { useMemo } from 'react'
 import {
-  BarChart3,
+  ArrowUpRight,
   BellRing,
-  CheckCircle2,
-  CreditCard,
+  BookmarkCheck,
+  Calculator,
   Package,
   Receipt,
-  TrendingDown,
-  TrendingUp,
-  Trophy,
+  RotateCcw,
 } from 'lucide-react'
 import { computeBillAnalytics } from '../lib/billAnalytics'
 import {
@@ -21,10 +19,7 @@ import {
   type StockAdjustment,
   type TileReturnRecord,
 } from '../lib/inventoryStore'
-import {
-  formatINRExactTwoDecimals,
-  parseNonNegativeDecimal,
-} from '../lib/tileCalculator'
+import { formatINRExactTwoDecimals } from '../lib/tileCalculator'
 
 export type AppTabId =
   | 'home'
@@ -88,30 +83,63 @@ export default function HomeTab({
     ],
   )
 
-  const totalBoxesInStock = useMemo(
-    () => inventory.reduce((s, i) => s + i.boxes, 0),
+  const lowStockCount = useMemo(
+    () => inventory.filter((i) => i.boxes < 20).length,
     [inventory],
   )
-  const outOfStockCount = useMemo(
-    () => inventory.filter((i) => i.boxes === 0).length,
-    [inventory],
-  )
-  const lowStockItems = useMemo(
+
+  const activeLockedBoxes = useMemo(
     () =>
-      [...inventory]
-        .filter((i) => i.boxes < 20)
-        .sort((a, b) => a.boxes - b.boxes)
-        .slice(0, 4),
-    [inventory],
+      advanceBookings
+        .filter((b) => b.status === 'active')
+        .reduce(
+          (sum, b) =>
+            sum + b.items.reduce((s, it) => s + Math.max(0, it.boxes || 0), 0),
+          0,
+        ),
+    [advanceBookings],
   )
-  const lowOnlyCount = useMemo(
-    () => inventory.filter((i) => i.boxes > 0 && i.boxes < 20).length,
-    [inventory],
+
+  const expiringSoonCount = useMemo(
+    () =>
+      advanceBookings.filter(
+        (b) => b.status === 'active' && b.expiresAt <= todayDate,
+      ).length,
+    [advanceBookings, todayDate],
   )
-  const recentBills = useMemo(() => bills.slice(0, 5), [bills])
+
+  const todaySplit = useMemo(() => {
+    const todayBills = bills.filter((b) => b.date === todayDate)
+    let cash = 0
+    let upi = 0
+    let credit = 0
+    for (const b of todayBills) {
+      if (b.paymentSplit) {
+        cash += Number(b.paymentSplit.cashPaid || 0) || 0
+        upi += Number(b.paymentSplit.upiPaid || 0) || 0
+        credit += Number(b.paymentSplit.creditBalance || 0) || 0
+      } else if (b.paymentMode === 'UPI') {
+        upi += Number(b.grandTotal || 0) || 0
+      } else if (b.paymentMode === 'Credit / Balance') {
+        const st = getBillCreditStatus(b)
+        cash += st.initialPaid.toNumber()
+        credit += st.pending.toNumber()
+      } else {
+        cash += Number(b.grandTotal || 0) || 0
+      }
+    }
+    const total = cash + upi + credit
+    const instantPct = total > 0 ? Math.round(((cash + upi) / total) * 100) : 100
+    const cashPct = total > 0 ? (cash / total) * 100 : 0
+    const upiPct = total > 0 ? (upi / total) * 100 : 0
+    const creditPct = total > 0 ? (credit / total) * 100 : 0
+    return { cash, upi, credit, total, instantPct, cashPct, upiPct, creditPct }
+  }, [bills, todayDate])
+
+  const recentBills = useMemo(() => bills.slice(0, 6), [bills])
 
   return (
-    <div className="home-wrap no-print">
+    <div className="home-arch-wrap no-print">
       {pendingDraftsCount > 0 && (
         <div
           className="inv-banner"
@@ -122,10 +150,10 @@ export default function HomeTab({
             justifyContent: 'space-between',
             gap: 12,
             flexWrap: 'wrap',
-            marginBottom: 14,
-            background: '#fffbeb',
-            borderColor: '#fde68a',
-            color: '#92400e',
+            background: 'var(--amber-bg)',
+            borderColor: 'rgba(180, 83, 9, 0.25)',
+            color: 'var(--amber-text)',
+            borderRadius: 14,
           }}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
@@ -142,546 +170,311 @@ export default function HomeTab({
         </div>
       )}
 
-      {/* Owner Pulse KPIs */}
-      <section className="sum-kpi-grid" aria-label="Owner daily pulse">
-        <div className="sum-kpi-card home-kpi">
-          <div className="sum-kpi-top">
-            <span className="sum-kpi-label">Today ({report.referenceDate})</span>
-            <TrendingUp size={16} color="var(--accent)" />
-          </div>
-          <div className="sum-kpi-val mono">
-            {report.today.revenue.lt(0) ? '−' : ''}
-            {formatINRExactTwoDecimals(report.today.revenue.abs())}
-          </div>
-          <div className="sum-kpi-sub mono">
-            {report.today.billCount}{' '}
-            {report.today.billCount === 1 ? 'bill' : 'bills'} ·{' '}
-            {report.today.boxes} boxes
-            {(report.today.profitTrackedBills > 0 ||
-              !report.today.trackedNetProfit.eq(0)) && (
-              <>
-                {' · '}
-                <strong
-                  style={{
-                    color: report.today.trackedNetProfit.gte(0)
-                      ? 'var(--emerald)'
-                      : 'var(--danger)',
-                  }}
-                >
-                  Net {report.today.trackedNetProfit.lt(0) ? '−' : ''}
-                  {formatINRExactTwoDecimals(
-                    report.today.trackedNetProfit.abs(),
-                  )}
-                  {report.today.trackedNetProfitPct !== null
-                    ? ` (${report.today.trackedNetProfitPct.toFixed(1)}%)`
-                    : ''}
-                </strong>
-              </>
-            )}
-            {(!report.today.collectedAmount.eq(report.today.revenue) ||
-              report.today.returnsRefunded.gt(0)) && (
-              <div>
-                Cash/UPI:{' '}
-                <strong>
-                  {report.today.collectedAmount.lt(0) ? '−' : ''}
-                  {formatINRExactTwoDecimals(
-                    report.today.collectedAmount.abs(),
-                  )}
-                </strong>
-                {report.today.returnsRefunded.gt(0) && (
-                  <>
-                    {' · '}
-                    Ret −
-                    {formatINRExactTwoDecimals(report.today.returnsRefunded)}
-                  </>
-                )}
-                {report.today.pendingCreditProfit.gt(0) && (
-                  <>
-                    {' · '}
-                    Credit Net +{formatINRExactTwoDecimals(report.today.pendingCreditProfit)}
-                  </>
-                )}
-              </div>
-            )}
-            {report.today.collectedAmount.eq(report.today.revenue) &&
-              report.today.returnsRefunded.eq(0) &&
-              report.today.pendingCreditProfit.gt(0) && (
-                <div>
-                  Earned: {formatINRExactTwoDecimals(report.today.earnedNetProfit)} · +
-                  {formatINRExactTwoDecimals(report.today.pendingCreditProfit)} on credit
-                </div>
-              )}
-          </div>
-          <div className="sum-kpi-compare">
-            <span>
-              Yesterday:{' '}
-              <strong className="mono">
-                {formatINRExactTwoDecimals(report.yesterday.revenue)}
-              </strong>
+      {/* 4 Symmetrical Architectural KPI Cards */}
+      <section className="home-kpi-grid" aria-label="Key showroom metrics">
+        {/* KPI 1: Today's Sales & Profit */}
+        <article className="home-kpi-card">
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}>
+            <span style={{ fontSize: '0.78rem', fontWeight: 500, color: 'var(--ink-subtle)' }}>
+              Today&apos;s Sales &amp; Profit
             </span>
-            {report.revenuePctVsYesterday !== null && (
+            <span className="home-kpi-badge emerald">
+              {report.today.trackedNetProfitPct !== null
+                ? `${report.today.trackedNetProfitPct.toFixed(1)}% Net Margin`
+                : 'Live Counter'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+            <div className="home-kpi-hero">
+              {report.today.revenue.lt(0) ? '−' : ''}
+              {formatINRExactTwoDecimals(report.today.revenue.abs())}
+            </div>
+            {(report.today.profitTrackedBills > 0 || !report.today.trackedNetProfit.eq(0)) && (
               <span
-                className={`sum-delta ${
-                  report.revenueDeltaVsYesterday.gte(0) ? 'up' : 'down'
-                }`}
+                className="mono"
+                style={{
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
+                  color: report.today.trackedNetProfit.gte(0) ? 'var(--emerald)' : 'var(--danger)',
+                }}
               >
-                {report.revenueDeltaVsYesterday.gte(0) ? (
-                  <TrendingUp size={12} />
-                ) : (
-                  <TrendingDown size={12} />
-                )}
-                {report.revenueDeltaVsYesterday.gte(0) ? '+' : ''}
-                {report.revenuePctVsYesterday.toFixed(1)}%
+                {report.today.trackedNetProfit.gte(0) ? '+' : '−'}
+                {formatINRExactTwoDecimals(report.today.trackedNetProfit.abs())}
               </span>
             )}
           </div>
-        </div>
+          <div style={{ fontSize: '0.76rem', fontWeight: 500, color: 'var(--ink-subtle)' }}>
+            {report.today.billCount} {report.today.billCount === 1 ? 'bill' : 'bills'} · {report.today.boxes} boxes closed
+          </div>
+        </article>
 
-        <div className="sum-kpi-card home-kpi">
-          <div className="sum-kpi-top">
-            <span className="sum-kpi-label">{report.currentMonth.label}</span>
-            <BarChart3 size={16} color="var(--accent)" />
-          </div>
-          <div className="sum-kpi-val mono">
-            {report.currentMonth.revenue.lt(0) ? '−' : ''}
-            {formatINRExactTwoDecimals(report.currentMonth.revenue.abs())}
-          </div>
-          <div className="sum-kpi-sub mono">
-            {report.currentMonth.billCount}{' '}
-            {report.currentMonth.billCount === 1 ? 'bill' : 'bills'} ·{' '}
-            {report.currentMonth.boxes} boxes
-            {(report.currentMonth.profitTrackedBills > 0 ||
-              !report.currentMonth.trackedNetProfit.eq(0)) && (
-              <>
-                {' · '}
-                <strong
-                  style={{
-                    color: report.currentMonth.trackedNetProfit.gte(0)
-                      ? 'var(--emerald)'
-                      : 'var(--danger)',
-                  }}
-                >
-                  Net {report.currentMonth.trackedNetProfit.lt(0) ? '−' : ''}
-                  {formatINRExactTwoDecimals(
-                    report.currentMonth.trackedNetProfit.abs(),
-                  )}
-                  {report.currentMonth.trackedNetProfitPct !== null
-                    ? ` (${report.currentMonth.trackedNetProfitPct.toFixed(1)}%)`
-                    : ''}
-                </strong>
-              </>
-            )}
-            {(!report.currentMonth.collectedAmount.eq(
-              report.currentMonth.revenue,
-            ) ||
-              report.currentMonth.returnsRefunded.gt(0)) && (
-              <div>
-                Cash/UPI:{' '}
-                <strong>
-                  {formatINRExactTwoDecimals(
-                    report.currentMonth.collectedAmount,
-                  )}
-                </strong>
-                {report.currentMonth.returnsRefunded.gt(0) && (
-                  <>
-                    {' · '}
-                    Ret −
-                    {formatINRExactTwoDecimals(
-                      report.currentMonth.returnsRefunded,
-                    )}
-                  </>
-                )}
-                {report.currentMonth.pendingCreditProfit.gt(0) && (
-                  <>
-                    {' · '}
-                    Credit Net +{formatINRExactTwoDecimals(report.currentMonth.pendingCreditProfit)}
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-          <div className="sum-kpi-compare">
-            {report.monthOperations.totalOverhead.gt(0) ? (
-              <>
-                <span>
-                  In Hand:{' '}
-                  <strong
-                    className="mono"
-                    style={{
-                      color: report.monthPureNetInHand.gte(0)
-                        ? 'var(--emerald)'
-                        : 'var(--danger)',
-                    }}
-                  >
-                    {report.monthPureNetInHand.lt(0) ? '−' : ''}
-                    {formatINRExactTwoDecimals(report.monthPureNetInHand.abs())}
-                  </strong>
-                </span>
-                <span className="mono">
-                  −{formatINRExactTwoDecimals(report.monthOperations.totalOverhead)} exp
-                </span>
-              </>
-            ) : (
-              <>
-                <span>
-                  Avg bill:{' '}
-                  <strong className="mono">
-                    {formatINRExactTwoDecimals(report.currentMonth.avgBillValue)}
-                  </strong>
-                </span>
-                {report.highestInvoiceInMonth && (
-                  <span className="mono">
-                    Top:{' '}
-                    {formatINRExactTwoDecimals(
-                      parseNonNegativeDecimal(report.highestInvoiceInMonth.grandTotal),
-                    )}
-                  </span>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-
-        <button
-          type="button"
-          className="sum-kpi-card home-kpi clickable"
-          onClick={() => onNavigate('summary')}
-        >
-          <div className="sum-kpi-top">
-            <span className="sum-kpi-label">Credits Pending</span>
-            <CreditCard size={16} color="var(--accent)" />
-          </div>
-          <div
-            className="sum-kpi-val mono"
-            style={{
-              color: report.totalCreditAmount.gt(0)
-                ? 'var(--danger)'
-                : 'var(--emerald)',
-            }}
-          >
-            {formatINRExactTwoDecimals(report.totalCreditAmount)}
-          </div>
-          <div className="sum-kpi-sub mono">
-            Given {formatINRExactTwoDecimals(report.totalCreditsGiven)} ·
-            Recovered{' '}
-            <strong style={{ color: 'var(--emerald)' }}>
-              {formatINRExactTwoDecimals(report.totalCreditRecovered)}
-            </strong>
-          </div>
-          <div className="sum-kpi-compare">
-            <span>
-              {report.pendingCreditBills.length} open{' '}
-              {report.pendingCreditBills.length === 1 ? 'bill' : 'bills'}
+        {/* KPI 2: Cash vs UPI vs Credit Split */}
+        <article className="home-kpi-card">
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}>
+            <span style={{ fontSize: '0.78rem', fontWeight: 500, color: 'var(--ink-subtle)' }}>
+              Cash vs. UPI vs. Credit
             </span>
-            {report.creditRemindersDue.length > 0 ? (
-              <span className="stock-badge out">
-                {report.creditRemindersDue.length} 7d due
-              </span>
-            ) : (
-              <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
-                Open Ledger →
-              </span>
-            )}
+            <span className="home-kpi-badge subtle">{todaySplit.instantPct}% Instant</span>
           </div>
-        </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="home-split-track">
+              <div style={{ width: `${todaySplit.cashPct}%`, background: 'var(--emerald)' }} />
+              <div style={{ width: `${todaySplit.upiPct}%`, background: 'var(--accent)' }} />
+              <div style={{ width: `${todaySplit.creditPct}%`, background: 'var(--danger)' }} />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+              <span className="mono" style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--emerald)' }}>
+                ₹{Math.round(todaySplit.cash).toLocaleString('en-IN')}
+              </span>
+              <span className="mono" style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--accent-hover)' }}>
+                ₹{Math.round(todaySplit.upi).toLocaleString('en-IN')}
+              </span>
+              <span className="mono" style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--danger)' }}>
+                ₹{Math.round(todaySplit.credit).toLocaleString('en-IN')}
+              </span>
+            </div>
+          </div>
+          <div style={{ fontSize: '0.76rem', fontWeight: 500, color: 'var(--ink-subtle)' }}>
+            Cash • UPI • Credit split today
+          </div>
+        </article>
 
-        <button
-          type="button"
-          className="sum-kpi-card home-kpi clickable"
-          onClick={() => onNavigate('inventory')}
-        >
-          <div className="sum-kpi-top">
-            <span className="sum-kpi-label">Godown Stock Value</span>
-            <Package size={16} color="var(--accent)" />
-          </div>
-          <div className="sum-kpi-val mono">
-            {formatINRExactTwoDecimals(report.totalGodownValue)}
-          </div>
-          <div className="sum-kpi-sub mono">
-            {totalBoxesInStock} boxes across {inventory.length} designs
-          </div>
-          <div className="sum-kpi-compare">
-            <span>
-              {outOfStockCount} out · {lowOnlyCount} low (&lt;20)
-            </span>
-            {report.deadStockItems.length > 0 && (
-              <span className="stock-badge warn">
-                {report.deadStockItems.length} idle &gt;30d
-              </span>
-            )}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className="sum-kpi-card home-kpi clickable"
+        {/* KPI 3: Active Advances Held (Isolated in Warm Amber) */}
+        <article
+          className="home-kpi-card amber-isolated"
+          style={{ cursor: 'pointer' }}
           onClick={() => onNavigate('advances')}
         >
-          <div className="sum-kpi-top">
-            <span className="sum-kpi-label">Active Advances Held</span>
-            <Receipt size={16} color="var(--accent)" />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--amber-text)' }}>
+              Active Advances Held
+            </span>
+            <BookmarkCheck size={17} color="var(--amber-text)" />
           </div>
-          <div className="sum-kpi-val mono">
-            {formatINRExactTwoDecimals(report.activeAdvancesHeldTotal)}
+          <div>
+            <div className="home-kpi-hero">
+              {formatINRExactTwoDecimals(report.activeAdvancesHeldTotal)}
+            </div>
+            <div className="mono" style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--amber-text)', marginTop: 4 }}>
+              {activeLockedBoxes} Boxes Locked
+            </div>
           </div>
-          <div className="sum-kpi-sub mono">
-            {report.activeAdvancesCount} active stock{' '}
-            {report.activeAdvancesCount === 1 ? 'hold' : 'holds'}
+          <div style={{ fontSize: '0.76rem', fontWeight: 500, color: 'var(--amber-text)' }}>
+            {report.activeAdvancesCount} active holds
+            {expiringSoonCount > 0 ? ` · ${expiringSoonCount} due/expired` : ''}
           </div>
-          <div className="sum-kpi-compare">
-            <span>Held liability · Isolated from Gross Sales</span>
+        </article>
+
+        {/* KPI 4: Low Stock & Approvals */}
+        <article className="home-kpi-card">
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}>
+            <span style={{ fontSize: '0.78rem', fontWeight: 500, color: 'var(--ink-subtle)' }}>
+              Low Stock &amp; Approvals
+            </span>
+            <span className={`home-kpi-badge ${lowStockCount > 0 || pendingDraftsCount > 0 ? 'coral' : 'emerald'}`}>
+              {lowStockCount > 0 || pendingDraftsCount > 0 ? 'Action Needed' : 'All Clear'}
+            </span>
           </div>
-        </button>
+          <div>
+            <div
+              className="home-kpi-hero"
+              style={{ color: lowStockCount > 0 ? 'var(--danger)' : 'var(--ink)' }}
+            >
+              {lowStockCount} {lowStockCount === 1 ? 'Design' : 'Designs'} Low
+            </div>
+            <div className="mono" style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--amber-text)', marginTop: 4 }}>
+              {pendingDraftsCount} {pendingDraftsCount === 1 ? 'Draft' : 'Drafts'} Waiting
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('inventory')}
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              textAlign: 'left',
+              fontFamily: 'inherit',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              color: 'var(--accent-hover)',
+              cursor: 'pointer',
+            }}
+          >
+            Review godown stock →
+          </button>
+        </article>
       </section>
 
-      {/* Owner Focus: Priority Actions & Cash/Bills Flow */}
-      <div className="sum-two-col">
-        {/* Left: Shop Priorities (Top Seller, 7d Reminders, Reorders) */}
-        <section className="card">
-          <div className="card-header">
-            <h2 className="card-title">
-              <BellRing size={17} color="var(--accent)" />
-              Shop Priorities &amp; Reorders
-            </h2>
-            <button
-              type="button"
-              className="btn btn-light btn-xs"
-              onClick={() => onNavigate('inventory')}
-            >
-              Manage Stock →
-            </button>
-          </div>
-          <div className="card-body">
-            {report.bestSellingDesign && (
-              <div className="home-spotlight-strip">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <Trophy size={18} color="var(--accent)" />
-                  <div>
-                    <strong>
-                      Top Seller: {report.bestSellingDesign.name}
-                    </strong>
-                    <span className="mono">
-                      {report.bestSellingDesign.size} ·{' '}
-                      {report.bestSellingDesign.boxesSold} boxes sold ·{' '}
-                      {formatINRExactTwoDecimals(
-                        report.bestSellingDesign.revenue,
-                      )}
-                    </span>
-                  </div>
-                </div>
-                {report.bestSellingDesign.currentStock !== null && (
-                  <span
-                    className={`stock-badge ${
-                      report.bestSellingDesign.currentStock === 0
-                        ? 'out'
-                        : report.bestSellingDesign.currentStock < 20
-                          ? 'warn'
-                          : 'ok'
-                    }`}
-                  >
-                    {report.bestSellingDesign.currentStock} left
-                  </span>
-                )}
+      {/* Quick Action Launchers */}
+      <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <h2 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 600, color: 'var(--ink)' }}>
+          Quick Actions
+        </h2>
+        <div className="home-quick-grid">
+          <button type="button" className="home-quick-card" onClick={() => onNavigate('billing')}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+              <span className="home-quick-icon" style={{ background: 'var(--accent-soft)', color: 'var(--accent-hover)' }}>
+                <Receipt size={21} />
+              </span>
+              <ArrowUpRight size={17} color="var(--ink-muted)" />
+            </div>
+            <div>
+              <div style={{ fontSize: '0.94rem', fontWeight: 600, color: 'var(--ink)' }}>
+                New Counter Bill
               </div>
-            )}
+              <div style={{ fontSize: '0.82rem', color: 'var(--ink-subtle)', marginTop: 4 }}>
+                Issue invoice with live godown lock.
+              </div>
+            </div>
+          </button>
 
-            {report.creditRemindersDue.length === 0 &&
-            lowStockItems.length === 0 ? (
-              <div className="home-clear-state">
-                <CheckCircle2 size={18} color="var(--emerald)" />
-                <span>
-                  All clear — no 7-day credit reminders or urgent stockouts.
-                </span>
+          <button type="button" className="home-quick-card" onClick={() => onNavigate('advances')}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+              <span className="home-quick-icon" style={{ background: 'var(--amber-bg)', color: 'var(--amber-text)' }}>
+                <BookmarkCheck size={21} />
+              </span>
+              <ArrowUpRight size={17} color="var(--ink-muted)" />
+            </div>
+            <div>
+              <div style={{ fontSize: '0.94rem', fontWeight: 600, color: 'var(--ink)' }}>
+                Lock Advance Stock
               </div>
-            ) : (
-              <>
-                {report.creditRemindersDue.length > 0 && (
-                  <div style={{ marginBottom: 14 }}>
-                    <div className="home-section-label">
-                      7-Day Credit Collection Due
-                    </div>
-                    <div className="credit-list">
-                      {report.creditRemindersDue.slice(0, 3).map((c) => (
-                        <div key={c.personKey} className="credit-row">
-                          <div>
-                            <strong>{c.customerName}</strong>
-                            <span className="mono">
-                              {' '}
-                              · {c.daysSincePendingAnchor}d due
+              <div style={{ fontSize: '0.82rem', color: 'var(--ink-subtle)', marginTop: 4 }}>
+                Hold boxes &amp; track expiry timers.
+              </div>
+            </div>
+          </button>
+
+          <button type="button" className="home-quick-card" onClick={() => onNavigate('returns')}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+              <span className="home-quick-icon" style={{ background: 'var(--emerald-soft)', color: 'var(--emerald)' }}>
+                <RotateCcw size={21} />
+              </span>
+              <ArrowUpRight size={17} color="var(--ink-muted)" />
+            </div>
+            <div>
+              <div style={{ fontSize: '0.94rem', fontWeight: 600, color: 'var(--ink)' }}>
+                Tile Exchange &amp; Returns
+              </div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--ink-subtle)', marginTop: 4 }}>
+                Swap boxes &amp; settle difference.
+              </div>
+            </div>
+          </button>
+
+          <button type="button" className="home-quick-card" onClick={() => onNavigate('rooms')}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+              <span className="home-quick-icon" style={{ background: 'var(--surface-muted)', color: 'var(--ink)' }}>
+                <Calculator size={21} />
+              </span>
+              <ArrowUpRight size={17} color="var(--ink-muted)" />
+            </div>
+            <div>
+              <div style={{ fontSize: '0.94rem', fontWeight: 600, color: 'var(--ink)' }}>
+                Room Box Calculator
+              </div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--ink-subtle)', marginTop: 4 }}>
+                Convert sq. ft into exact boxes.
+              </div>
+            </div>
+          </button>
+        </div>
+      </section>
+
+      {/* Today's / Recent Counter Activity */}
+      <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <h2 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 600, color: 'var(--ink)' }}>
+            Recent Counter Activity
+          </h2>
+          <button
+            type="button"
+            onClick={() => onNavigate('summary')}
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              fontFamily: 'inherit',
+              fontSize: '0.82rem',
+              fontWeight: 600,
+              color: 'var(--accent-hover)',
+              cursor: 'pointer',
+            }}
+          >
+            View full ledger →
+          </button>
+        </div>
+
+        <div className="home-table-card">
+          {recentBills.length === 0 ? (
+            <div style={{ padding: 28, textAlign: 'center', color: 'var(--ink-subtle)', fontSize: '0.88rem' }}>
+              <Package size={24} style={{ opacity: 0.4, marginBottom: 6 }} />
+              <div>No bills recorded yet. Issue your first counter bill to see live activity.</div>
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="home-table">
+                <thead>
+                  <tr>
+                    <th>Bill Serial</th>
+                    <th>Customer &amp; Village</th>
+                    <th>Boxes</th>
+                    <th>Settlement</th>
+                    <th style={{ textAlign: 'right' }}>Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recentBills.map((b) => {
+                    const creditSt = getBillCreditStatus(b)
+                    const isPending = creditSt.isCreditBill && !creditSt.isSettled
+                    return (
+                      <tr key={b.id}>
+                        <td>
+                          <span className="mono" style={{ fontWeight: 600, color: 'var(--ink)' }}>
+                            {b.invoiceNumber || b.date}
+                          </span>
+                        </td>
+                        <td>
+                          <span style={{ fontWeight: 600, color: 'var(--ink)' }}>
+                            {b.customerName}
+                          </span>
+                          {b.villageSite ? (
+                            <span style={{ color: 'var(--ink-subtle)' }}> • {b.villageSite}</span>
+                          ) : null}
+                        </td>
+                        <td>
+                          <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--ink-subtle)' }}>
+                            {b.totalBoxes} Bx
+                          </span>
+                        </td>
+                        <td>
+                          {isPending ? (
+                            <span className="home-kpi-badge coral">
+                              {formatINRExactTwoDecimals(creditSt.pending)} Credit
                             </span>
-                          </div>
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 8,
-                            }}
-                          >
-                            <strong
-                              className="mono"
-                              style={{ color: 'var(--danger)' }}
-                            >
-                              {formatINRExactTwoDecimals(c.totalPending)}
-                            </strong>
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-xs"
-                              onClick={() => onNavigate('summary')}
-                            >
-                              Ledger
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {lowStockItems.length > 0 && (
-                  <div>
-                    <div className="home-section-label">
-                      Stock to Reorder (Out / Low &lt; 20)
-                    </div>
-                    <div className="credit-list">
-                      {lowStockItems.map((item) => (
-                        <div key={item.id} className="credit-row">
-                          <div>
-                            <strong>{item.name}</strong>
-                            <span className="mono"> · {item.size}</span>
-                          </div>
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 8,
-                            }}
-                          >
-                            <span
-                              className={`stock-badge ${
-                                item.boxes === 0 ? 'out' : 'warn'
-                              }`}
-                            >
-                              {item.boxes === 0
-                                ? 'Out of Stock'
-                                : `${item.boxes} left`}
+                          ) : (
+                            <span className="home-kpi-badge emerald">
+                              Paid ({b.paymentMode === 'Credit / Balance' ? 'Settled' : b.paymentMode})
                             </span>
-                            <button
-                              type="button"
-                              className="btn btn-light btn-xs"
-                              onClick={() => onNavigate('inventory')}
-                            >
-                              Restock
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </section>
-
-        {/* Right: Cash/UPI/Credit Split + Recent Bills */}
-        <section className="card">
-          <div className="card-header">
-            <h2 className="card-title">
-              <Receipt size={17} color="var(--accent)" />
-              Collections &amp; Recent Bills ({bills.length})
-            </h2>
-            <button
-              type="button"
-              className="btn btn-light btn-xs"
-              onClick={() => onNavigate('billing')}
-            >
-              Open Billing →
-            </button>
-          </div>
-          <div className="card-body">
-            <div className="home-section-label">Payment Mode Split</div>
-            {report.paymentBreakdown.map((pm) => (
-              <div key={pm.mode} className="mix-row">
-                <div className="mix-top">
-                  <strong>
-                    {pm.mode} ({pm.billCount})
-                  </strong>
-                  <span className="mono">
-                    {formatINRExactTwoDecimals(pm.revenue)} (
-                    {pm.sharePct.toFixed(0)}%)
-                  </span>
-                </div>
-                <div className="mix-bar">
-                  <div
-                    className={`mix-fill ${
-                      pm.mode === 'Credit / Balance' ? 'credit' : ''
-                    }`}
-                    style={{ width: `${Math.min(100, pm.sharePct)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-
-            <hr className="home-divider" />
-
-            <div className="home-section-label">Latest 5 Bills</div>
-            {recentBills.length === 0 ? (
-              <div className="empty-state" style={{ padding: '14px 0' }}>
-                No bills confirmed yet.
-              </div>
-            ) : (
-              <div className="rooms-table-wrap">
-                <table className="sum-mini-table">
-                  <thead>
-                    <tr>
-                      <th>Customer</th>
-                      <th>Date</th>
-                      <th>Status</th>
-                      <th className="num">Total</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recentBills.map((b) => {
-                      const creditSt = getBillCreditStatus(b)
-                      return (
-                        <tr key={b.id}>
-                          <td style={{ fontWeight: 600 }}>{b.customerName}</td>
-                          <td className="mono">{b.date}</td>
-                          <td>
-                            <span className="cat-pill">{b.paymentMode}</span>
-                            {creditSt.isCreditBill && (
-                              <span
-                                className="mono"
-                                style={{
-                                  fontSize: '0.72rem',
-                                  color: creditSt.isSettled
-                                    ? 'var(--emerald)'
-                                    : 'var(--danger)',
-                                  marginLeft: 6,
-                                  fontWeight: 700,
-                                }}
-                              >
-                                {creditSt.isSettled
-                                  ? 'Settled ✓'
-                                  : `Due ${formatINRExactTwoDecimals(creditSt.pending)}`}
-                              </span>
-                            )}
-                          </td>
-                          <td className="num mono" style={{ fontWeight: 700 }}>
+                          )}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <span className="mono" style={{ fontWeight: 600, color: 'var(--ink)' }}>
                             {formatINRExactTwoDecimals(
-                              parseNonNegativeDecimal(b.grandTotal),
+                              creditSt.grandTotal,
                             )}
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </section>
-      </div>
+                          </span>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   )
 }
