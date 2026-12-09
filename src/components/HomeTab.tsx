@@ -355,10 +355,10 @@ export default function HomeTab({
             </div>
             <div>
               <div style={{ fontSize: '0.94rem', fontWeight: 600, color: 'var(--ink)' }}>
-                Tile Exchange &amp; Returns
+                Tile &amp; Stock Returns
               </div>
               <div style={{ fontSize: '0.82rem', color: 'var(--ink-subtle)', marginTop: 4 }}>
-                Swap boxes &amp; settle difference.
+                Record customer returns &amp; refunds.
               </div>
             </div>
           </button>

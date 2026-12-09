@@ -159,7 +159,7 @@ export default function ReturnsTab({
   isEmployeeMode = false,
   onConfirmExchange,
 }: ReturnsTabProps) {
-  const [mode, setMode] = useState<'standard' | 'exchange'>('standard')
+  const mode: string = 'standard'
 
   const [tileQuery, setTileQuery] = useState('')
   const [selectedTileId, setSelectedTileId] = useState<string | null>(null)
@@ -658,35 +658,6 @@ export default function ReturnsTab({
 
   return (
     <div className="no-print">
-      {/* Mode Toggle: Standard Return | Tile-for-Tile Exchange */}
-      <div
-        className="mode-tabs"
-        role="tablist"
-        aria-label="Return or Exchange mode"
-        style={{ marginBottom: 18 }}
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'standard'}
-          className={`mode-tab ${mode === 'standard' ? 'active' : ''}`}
-          onClick={() => setMode('standard')}
-        >
-          <RotateCcw size={15} />
-          Standard Return
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'exchange'}
-          className={`mode-tab ${mode === 'exchange' ? 'active' : ''}`}
-          onClick={() => setMode('exchange')}
-        >
-          <ArrowLeftRight size={15} />
-          Tile-for-Tile Exchange
-        </button>
-      </div>
-
       {mode === 'standard' && (
         <>
           {banner && (

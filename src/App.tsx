@@ -1216,7 +1216,7 @@ export default function App() {
     home: 'Showroom Overview',
     billing: 'Counter Billing',
     advances: 'Advance Bookings & Stock Lock',
-    returns: 'Returns & Tile Exchange',
+    returns: 'Returns',
     inventory: 'Godown Inventory',
     rooms: 'Room Box Calculator',
     bathroom: 'Bathroom 3D Concept',
@@ -1294,7 +1294,7 @@ export default function App() {
                   className={`arch-nav-item ${activeTab === 'returns' ? 'active' : ''}`}
                   onClick={() => selectTab('returns')}
                 >
-                  <span className="arch-nav-item-left"><RotateCcw size={17} /> Returns &amp; Exchange</span>
+                  <span className="arch-nav-item-left"><RotateCcw size={17} /> Returns</span>
                 </button>
                 <button
                   type="button"

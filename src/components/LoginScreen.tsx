@@ -55,20 +55,8 @@ export default function LoginScreen() {
           <div className="login-hero-overlay" />
 
           <header className="login-hero-top">
-            <div className="login-hero-brand">
-              <div className="login-hero-crest">
-                <Grid2x2 size={21} />
-              </div>
-              <div
-                style={{
-                  fontSize: '0.95rem',
-                  fontWeight: 700,
-                  color: '#FFFFFF',
-                  letterSpacing: '-0.01em',
-                }}
-              >
-                Sri Rangam Traders
-              </div>
+            <div className="login-hero-crest">
+              <Grid2x2 size={22} />
             </div>
           </header>
 
